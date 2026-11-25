@@ -1,7 +1,7 @@
 <h1 align="center">slack-listener</h1>
 
 <p align="center">
-  <a href="RULES.md">Szabályok</a> · <a href="PRINCIPLES.md">Elvek</a> · <a href="docs/hu/specifikacio.md">Specifikáció</a> · <a href="docs/hu/slack-app.md">Slack-app</a> · <a href="DECISIONS.md">Döntések</a> · <a href="README.md">English</a>
+  <a href="ARCHITECTURE.md">Architektúra (angolul)</a> · <a href="RULES.md">Szabályok</a> · <a href="PRINCIPLES.md">Elvek</a> · <a href="docs/hu/specifikacio.md">Specifikáció</a> · <a href="docs/hu/slack-app.md">Slack-app</a> · <a href="DECISIONS.md">Döntések</a> · <a href="README.md">English</a>
 </p>
 
 **Először jársz itt?** [Hogyan épül fel a figyelő rétegenként, és hogyan építhető így egy másik szolgáltatás (angolul).](ARCHITECTURE.md) [Mit próbáltunk ki közben, és mi vált be (angolul).](experiments/README.md)
