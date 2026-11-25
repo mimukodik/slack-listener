@@ -43,4 +43,4 @@ The simulated world is itself a model, so a mistake shared by the fake and the c
 - **The hub:** coordination across two programs (B2), the UI's view state (B3) and Slack delivery (C). Whether the hub belongs beside the agent platform or inside it is an open owner decision.
 - **Upstreaming the Effect patch** waits for the owner.
 
-After the pause, the work moved to [the language comparison](../../experiments/listener/README.md).
+After the pause, the work moved to [the language comparison](../../experiments/listener/README.md). That comparison was shelved on 2026-11-25, and the work returned to the architecture, with this listener as its reference implementation ([ARCHITECTURE.md](../../ARCHITECTURE.md)).
