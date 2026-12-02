@@ -23,8 +23,8 @@ export type Answer<T extends Task> = T extends { readonly kind: "subtree" }
   ? ExhaustiveResult
   : readonly string[];
 
-export type Reply =
-  | { readonly index: number; readonly answer: Answer<Task> }
+export type Reply<T extends Task = Task> =
+  | { readonly index: number; readonly answer: Answer<T> }
   | { readonly index: number; readonly error: string };
 
 export async function runPool<T extends Task>(
@@ -48,14 +48,14 @@ export async function runPool<T extends Task>(
       for (let i = 0; i < Math.min(workers, tasks.length); i += 1) {
         const worker = new Worker(new URL("./pool-worker.ts", import.meta.url));
         started.push(worker);
-        worker.on("message", (reply: Reply) => {
+        worker.on("message", (reply: Reply<T>) => {
           if ("error" in reply) {
             reject(new Error(`simulation worker: ${reply.error}`));
             return;
           }
           if (answers[reply.index] !== undefined)
             reject(new Error(`simulation: task ${reply.index} answered twice`));
-          answers[reply.index] = reply.answer as Answer<T>;
+          answers[reply.index] = reply.answer;
           received += 1;
           if (received === tasks.length) resolve();
           else give(worker);

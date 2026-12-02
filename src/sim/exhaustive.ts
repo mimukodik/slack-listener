@@ -4,8 +4,9 @@
 // Runs are independent, so the tree splits across worker threads: the main
 // thread runs every sequence shorter than the split and hands the subtrees
 // below it to a pool, one root at a time (BER-2207).
+import { isKeyOf } from "../guard.ts";
 import { defaultWorkers, runPool } from "./pool.ts";
-import { type Action, World, alphabet } from "./world.ts";
+import { World, alphabet } from "./world.ts";
 
 export { alphabet, type Action } from "./world.ts";
 
@@ -114,12 +115,12 @@ export async function explore(
 
 // The order a single depth-first run visits sequences in: alphabet order per
 // action, a prefix before its extensions.
-const rank = new Map<string, number>(alphabet.map((action, i) => [action, i]));
+const rank = new Map<string | undefined, number>(
+  alphabet.map((action, i) => [action, i]),
+);
 function visitingOrder(left: string, right: string): number {
   for (let i = 0; i < Math.min(left.length, right.length); i += 1) {
-    const difference =
-      (rank.get(left[i] as Action) ?? -1) -
-      (rank.get(right[i] as Action) ?? -1);
+    const difference = (rank.get(left[i]) ?? -1) - (rank.get(right[i]) ?? -1);
     if (difference !== 0) return difference;
   }
   return left.length - right.length;
@@ -128,10 +129,8 @@ function visitingOrder(left: string, right: string): number {
 function add(into: ExhaustiveResult, part: ExhaustiveResult): void {
   into.sequences += part.sequences;
   into.violations.push(...part.violations);
-  for (const key of Object.keys(
-    into.coverage,
-  ) as (keyof ExhaustiveResult["coverage"])[])
-    into.coverage[key] += part.coverage[key];
+  for (const key of Object.keys(into.coverage))
+    if (isKeyOf(into.coverage, key)) into.coverage[key] += part.coverage[key];
 }
 
 // workers above 1 split the tree across that many threads; the result is the

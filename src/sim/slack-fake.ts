@@ -171,7 +171,7 @@ export class SlackFake {
     user: string,
     ts: string,
     name: string,
-  ): object {
+  ): { readonly ok: boolean; readonly error?: string } {
     const stored = this.messages.get(ts);
     if (stored === undefined || stored.deleted)
       return { ok: false, error: "message_not_found" };

@@ -19,7 +19,8 @@ export type ReplyDecision =
 export function agentRun(posts: readonly ThreadPost[]): number {
   let run = 0;
   for (let i = posts.length - 1; i >= 0; i -= 1) {
-    if (!(posts[i] as ThreadPost).agent) break;
+    const post = posts[i];
+    if (post === undefined || !post.agent) break;
     run += 1;
   }
   return run;

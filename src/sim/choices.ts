@@ -32,7 +32,9 @@ export class Choices {
 
   pick<T>(items: readonly T[]): T {
     if (items.length === 0) throw new Error("pick from an empty list");
-    return items[this.int(items.length)] as T;
+    const item = items[this.int(items.length)];
+    if (item === undefined) throw new Error("pick of nothing");
+    return item;
   }
 
   between(low: number, high: number): number {

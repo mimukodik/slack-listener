@@ -74,9 +74,8 @@ export class Model {
   call(bearer: string, action: string, input: Input, now: number): Expected {
     const principal = hubPrincipals[bearer];
     if (principal === undefined) return fail("Unauthenticated");
-    const granted: readonly string[] =
-      (hubGrants as Readonly<Record<string, readonly string[]>>)[principal] ??
-      [];
+    const grants: Readonly<Record<string, readonly string[]>> = hubGrants;
+    const granted: readonly string[] = grants[principal] ?? [];
     if (!granted.includes(permissionOf(action))) return fail("NotAllowed");
     if (queries.has(action)) return this.query(action, input, now);
     const key = `${principal} ${str(input, "requestKey")}`;

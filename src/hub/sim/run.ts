@@ -1,5 +1,6 @@
 // The hub simulator's sampled pass: seeds 1..N, each a run of the hub with
 // crashes, checked against T1 to T7 after every step (bun run sim:hub).
+import { isKeyOf } from "../../guard.ts";
 import {
   emptyCoverage,
   type HubCoverage,
@@ -15,8 +16,8 @@ export async function runHubSeeds(
   for (let seed = 1; seed <= seeds; seed += 1) {
     const result = await runHubSimulation({ seed, steps });
     if (!result.ok) failures.push(`seed ${seed}: ${result.failure}`);
-    for (const key of Object.keys(coverage) as (keyof HubCoverage)[])
-      coverage[key] += result.coverage[key];
+    for (const key of Object.keys(coverage))
+      if (isKeyOf(coverage, key)) coverage[key] += result.coverage[key];
   }
   return { failures, coverage };
 }

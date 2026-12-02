@@ -30,6 +30,7 @@ import {
   type Observation,
   surfaces,
 } from "../../action/harness.ts";
+import { errorTag } from "../../guard.ts";
 import { host, withTripwire } from "../../sim/host.ts";
 import { SimRuntime } from "../../sim/runtime.ts";
 import { hubActionsOver, hubPlatformLayer, hubPrincipals } from "../fixture.ts";
@@ -158,7 +159,7 @@ const observed = (
   actual: Observation,
 ): string | undefined => {
   if (actual.kind === "failure" && expected.kind === "failure") {
-    const tag = (actual.error as { readonly _tag?: unknown })._tag;
+    const tag = errorTag(actual.error);
     return tag === expected.tag
       ? undefined
       : `${String(tag)}, the model ${expected.tag}`;
@@ -395,10 +396,7 @@ class Driver {
 
   private count(flight: InFlight, actual: Observation): void {
     const { call } = flight.step;
-    const tag =
-      actual.kind === "failure"
-        ? String((actual.error as { _tag?: unknown })._tag)
-        : "";
+    const tag = actual.kind === "failure" ? String(errorTag(actual.error)) : "";
     const prior = flight.before.tasks.get(String(call.input["taskId"]));
     const principal = hubPrincipals[call.bearer];
     if (flight.repeat) this.coverage.repeatedKeys += 1;
