@@ -704,7 +704,9 @@ export function step(state: State, event: CoreEvent, now: number): StepResult {
   if (next.reactionsDropped > state.reactionsDropped)
     effects.push({
       type: "log",
-      message: `reaction queue full, ${next.reactionsDropped - state.reactionsDropped} reaction calls dropped`,
+      message:
+        `reaction queue full, ${next.reactionsDropped - state.reactionsDropped} reaction ` +
+        `calls dropped`,
     });
   assert(next.queue.length <= next.config.queueLimit, "queue over limit");
   assert(
@@ -964,7 +966,9 @@ function onTimer(
       if (connected && now - state.lastFrameMs > state.config.idleReconnectMs) {
         effects.push({
           type: "log",
-          message: `no frame from slack for ${Math.round((now - state.lastFrameMs) / 1000)} s, reconnecting`,
+          message:
+            `no frame from slack for ${Math.round((now - state.lastFrameMs) / 1000)} s, ` +
+            `reconnecting`,
         });
         return connect(state, now, effects);
       }

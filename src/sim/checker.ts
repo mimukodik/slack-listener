@@ -49,7 +49,9 @@ export class SafetyChecker {
     if (stored.noise)
       throw new SafetyViolation(`R5: delivered a join message ${delivery.ts}`);
 
-    const identity = `${delivery.kind}:${delivery.ts}:${delivery.kind === "edit" ? `${meta.edited_at ?? ""}:${delivery.text}` : ""}`;
+    const identity =
+      `${delivery.kind}:${delivery.ts}:` +
+      `${delivery.kind === "edit" ? `${meta.edited_at ?? ""}:${delivery.text}` : ""}`;
     const count = (this.counts.get(identity) ?? 0) + 1;
     this.counts.set(identity, count);
     if (count > 1 && !delivery.possibleDuplicate)
@@ -99,7 +101,8 @@ export class SafetyChecker {
       delivery.isReply !== this.slack.inThread(stored)
     ) {
       throw new SafetyViolation(
-        `R17: ${delivery.ts} delivered with thread ${delivery.threadTs}, Slack has ${expectedThread}`,
+        `R17: ${delivery.ts} delivered with thread ${delivery.threadTs}, Slack has ` +
+          `${expectedThread}`,
       );
     }
 

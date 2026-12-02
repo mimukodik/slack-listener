@@ -55,7 +55,8 @@ if (import.meta.main) {
   const failures = await runSeeds(seeds, actions, defaultWorkers);
   for (const line of failures.slice(0, 10)) process.stdout.write(`${line}\n`);
   process.stdout.write(
-    `simulator: ${seeds} seeds x ${actions} actions, ${failures.length} failures, ${defaultWorkers} workers, ${Date.now() - started} ms\n`,
+    `simulator: ${seeds} seeds x ${actions} actions, ${failures.length} failures, ` +
+      `${defaultWorkers} workers, ${Date.now() - started} ms\n`,
   );
   process.exitCode = failures.length === 0 ? 0 : 1;
 }

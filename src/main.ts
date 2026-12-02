@@ -48,7 +48,8 @@ function readToken(reference: string, expectedPrefix: string): string {
     });
   } catch (error) {
     throw new Error(
-      `op read ${reference} failed: ${redact(String((error as { stderr?: string }).stderr ?? message(error))).trim()}`,
+      `op read ${reference} failed: ` +
+        `${redact(String((error as { stderr?: string }).stderr ?? message(error))).trim()}`,
     );
   }
   if (!value.startsWith(expectedPrefix))
@@ -84,7 +85,8 @@ function takeLock(path: string): () => void {
       processAlive(holder)
     ) {
       throw new Error(
-        `another listener (pid ${holder}) already watches this channel; two would split Slack's events between them`,
+        `another listener (pid ${holder}) already watches this channel; two would split Slack's ` +
+          `events between them`,
       );
     }
     rmSync(path, { force: true });
@@ -177,7 +179,9 @@ function demo(log: Log) {
         threadTs: msToTs(nowMs - 60_000),
         isReply: true,
         user: "UDEMO0001",
-        text: "Demo message from slack-listener --demo. Tell your user it arrived, with its ts and thread_ts. Do nothing else.",
+        text:
+          "Demo message from slack-listener --demo. Tell your user it arrived, with its ts " +
+          "and thread_ts. Do nothing else.",
         postedAtMs: nowMs,
         editedAtMs: null,
         possibleDuplicate: false,

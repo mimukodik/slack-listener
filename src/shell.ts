@@ -135,7 +135,9 @@ function writeSaved(
     Effect.mapError(
       (error) =>
         new ShellStopped({
-          reason: `state file write failed, stopping before a delivery could repeat or be lost: ${error.message}`,
+          reason:
+            `state file write failed, stopping before a delivery could repeat or be lost: ` +
+            `${error.message}`,
         }),
     ),
   );
@@ -507,7 +509,8 @@ export function runShell(
             case "envelope":
               if (frame.undecoded !== null)
                 yield* log(
-                  `slack sent envelope ${frame.envelopeId} that ${frame.undecoded}; acknowledged, not delivered`,
+                  `slack sent envelope ${frame.envelopeId} that ${frame.undecoded}; ` +
+                    `acknowledged, not delivered`,
                 );
               yield* dispatch({
                 type: "envelope",
@@ -661,7 +664,8 @@ export function runShell(
           Effect.as<ReactionOutcome>("ok"),
           Effect.catch((error) =>
             log(
-              `reaction ${reaction.action} ${reaction.mark} on ${reaction.ts} given up: ${error.reason}`,
+              `reaction ${reaction.action} ${reaction.mark} on ${reaction.ts} given up: ` +
+                `${error.reason}`,
             ).pipe(Effect.as<ReactionOutcome>("given_up")),
           ),
           Effect.flatMap((outcome) =>

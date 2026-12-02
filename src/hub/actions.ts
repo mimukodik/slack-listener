@@ -134,7 +134,8 @@ export const taskCreate = defineAction({
 export const taskClaim = defineAction({
   name: "taskClaim",
   description:
-    "Claims the ready task claimed least recently (never claimed first, then in creation order) that has every label given, with a lease of leaseMs; NoneReady when there is none.",
+    "Claims the ready task claimed least recently (never claimed first, then in creation order) " +
+    "that has every label given, with a lease of leaseMs; NoneReady when there is none.",
   kind: "mutation",
   input: { requestKey: RequestKey, labels: Labels, leaseMs: LeaseMs },
   success: Schema.Union([Claimed, NoneReady]),
@@ -195,7 +196,8 @@ export const taskRenew = defineAction({
 export const taskRequestInput = defineAction({
   name: "taskRequestInput",
   description:
-    "Asks a principal a question with at least two options; the task waits on them and its lease is suspended.",
+    "Asks a principal a question with at least two options; the task waits on them and its lease " +
+    "is suspended.",
   kind: "mutation",
   input: {
     ...target,
@@ -218,7 +220,8 @@ export const taskRequestInput = defineAction({
 export const taskAnswer = defineAction({
   name: "taskAnswer",
   description:
-    "Answers the question a task waits on with one of its options; the task is working again and its lease resumes.",
+    "Answers the question a task waits on with one of its options; the task is working again and " +
+    "its lease resumes.",
   kind: "mutation",
   input: { ...target, option: Option },
   success: Changed,
@@ -231,7 +234,8 @@ export const taskAnswer = defineAction({
 export const taskAmend = defineAction({
   name: "taskAmend",
   description:
-    "Adds instructions from the task's creator to a task that is not final; its state does not change.",
+    "Adds instructions from the task's creator to a task that is not final; its state does not " +
+    "change.",
   kind: "mutation",
   input: { ...target, instructions: Text },
   success: Changed,
@@ -330,7 +334,8 @@ export const Waiter = Schema.Struct({
 export const taskWaiting = defineAction({
   name: "taskWaiting",
   description:
-    "Reads the tasks waiting on a principal's answer, longest waiting first, each with how long it has waited: that principal's inbox.",
+    "Reads the tasks waiting on a principal's answer, longest waiting first, each with how long " +
+    "it has waited: that principal's inbox.",
   kind: "query",
   input: { principal: PrincipalId, limit: EventLimit },
   success: Schema.Struct({ tasks: Schema.Array(Waiter) }),

@@ -383,7 +383,9 @@ class Driver {
       state === "completed" || state === "failed" || state === "canceled";
     if (wrong !== undefined) {
       const diff = taskDiff(flight.expected, actual);
-      this.failure = `${ruleOf(call.action, flight.keyUsed, wasFinal, diff)}: ${call.action} ${JSON.stringify(call.input)} as ${call.bearer} over ${call.surface} answered ${wrong}`;
+      this.failure =
+        `${ruleOf(call.action, flight.keyUsed, wasFinal, diff)}: ${call.action} ` +
+        `${JSON.stringify(call.input)} as ${call.bearer} over ${call.surface} answered ${wrong}`;
       return;
     }
     this.count(flight, actual);
@@ -431,7 +433,10 @@ class Driver {
     else {
       const part = this.model.snapshotDiff(snapshot);
       if (part !== undefined)
-        this.failure = `${part === "keys" ? "T6" : rule}: the store's ${part} differ from the model's: ${canonical(snapshot.events.slice(-3))}, the model ${canonical(this.model.events.slice(-3))}`;
+        this.failure =
+          `${part === "keys" ? "T6" : rule}: the store's ${part} differ from the ` +
+          `model's: ${canonical(snapshot.events.slice(-3))}, the model ` +
+          `${canonical(this.model.events.slice(-3))}`;
     }
   }
 
@@ -464,7 +469,9 @@ class Driver {
     }
     const committed = flight.after.snapshotEquals(snapshot);
     if (!committed && !flight.before.snapshotEquals(snapshot)) {
-      this.failure = `T7: after a crash the store is neither before nor after ${flight.step.call.action}`;
+      this.failure =
+        `T7: after a crash the store is neither before nor after ` +
+        `${flight.step.call.action}`;
       return;
     }
     if (committed && !flight.before.snapshotEquals(snapshot)) {
