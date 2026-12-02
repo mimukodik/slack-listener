@@ -51,7 +51,7 @@ Each layer names where it lives, the principle it rests on in [PRINCIPLES.md](PR
 
 - **Where:** Effect Schema decodes the state file and Socket Mode frames ([src/shell.ts](src/shell.ts)), Web API answers ([src/slack-api.ts](src/slack-api.ts)), and the session's JSON-RPC lines ([src/mcp.ts](src/mcp.ts)). [src/decode.ts](src/decode.ts) formats a decoding issue. The configuration file is still parsed and checked by hand ([src/config.ts](src/config.ts)).
 - **Principle:** `decode-at-the-boundary`.
-- **Checks:** the malformed-input tests in [src/shell.spec.ts](src/shell.spec.ts), and the malformed frames, answers and session lines that the simulator sends.
+- **Checks:** the malformed-input tests in [src/shell.spec.ts](src/shell.spec.ts), and the malformed frames, answers and session lines that the sampled simulator sends.
 
 ### 4. The shell is an Effect program
 
@@ -69,7 +69,7 @@ Each layer names where it lives, the principle it rests on in [PRINCIPLES.md](PR
 
 - **Where:**
   - [src/sim/runtime.ts](src/sim/runtime.ts) is the simulation runtime: Effect's Scheduler and Clock, and the seed of Effect's Random.
-  - [src/sim/world.ts](src/sim/world.ts) is the fake Slack, session and disk.
+  - [src/sim/world.ts](src/sim/world.ts) is the fake world: the session, the disk, and the fake Slack it builds from [src/sim/slack-fake.ts](src/sim/slack-fake.ts).
   - [src/sim/host.ts](src/sim/host.ts) holds the tripwire that throws on a real timer during a simulated run.
   - [src/sim/conformance](src/sim/conformance) holds recordings of real Slack that keep the fake honest.
   - [src/sim/exhaustive.ts](src/sim/exhaustive.ts) runs every valid sequence up to a depth, drawn from a fixed alphabet of eleven action kinds.
@@ -88,14 +88,14 @@ Seeded runs of the action contract on this runtime led to three bugs in Effect 4
 
 - **Where:** [src/action/action.ts](src/action/action.ts) defines an operation once. REST ([src/action/http.ts](src/action/http.ts)), MCP ([src/action/mcp.ts](src/action/mcp.ts)), RPC ([src/action/rpc.ts](src/action/rpc.ts)) and UI atoms ([src/action/atoms.ts](src/action/atoms.ts)) are generated from that definition. The task hub is its first real user: [src/hub/actions.ts](src/hub/actions.ts) holds the actions, and [src/hub/store.ts](src/hub/store.ts) is the only writer of its tables.
 - **Principle:** `one-writer-per-invariant`.
-- **Check:** [src/action/agreement.ts](src/action/agreement.ts) runs one sequence of calls through every surface and checks that each gives the same answer and leaves the store in the same state.
+- **Check:** [src/action/agreement.ts](src/action/agreement.ts) runs one sequence of calls through every surface and checks that each gives the same answer and leaves the store in the same state. Agreement does not show that a change survives a crash whole: the hub's simulator checks that, by crashing the store at seeded times and at write points and checking what a restart finds ([src/hub/sim/simulator.ts](src/hub/sim/simulator.ts)).
 
 ## Where the code and the rules disagree today
 
 Reviewing this page against the code turned up three places where the code does not do what [RULES.md](RULES.md) says. This is not a full audit. Each one waits for the owner to decide whether the code or the rule changes.
 
 - **A log line shows an envelope id.** When an `events_api` envelope's payload does not decode, the shell's log line names the envelope id (`onFrame` in [src/shell.ts](src/shell.ts)). The rules on malformed input say such a log line shows no value from the input. The one input value they allow is the `ts` of a message that R21 skips, so the envelope id is not covered.
-- **A frame whose head decodes and that has no envelope id is dropped with no log line,** unless it is a `hello` or a `disconnect`. That includes an `events_api` frame that has none (`decodeFrame` and `onFrame` in [src/shell.ts](src/shell.ts)). R20 says a frame whose envelope id is not a string is logged and dropped.
+- **A frame whose head decodes and that has no envelope id is dropped with no decode log line,** unless it is a `hello` or a `disconnect`. That includes an `events_api` frame that has none (`decodeFrame` and `onFrame` in [src/shell.ts](src/shell.ts)). R20 says a frame whose envelope id is not a string is logged and dropped.
 - **The lock file is written before the state file is read.** [src/main.ts](src/main.ts) takes the lock, and `runListener` reads the state file after it. R19 says a state file that does not decode stops the listener before it writes anything.
 
 ## Building another service this way
@@ -111,7 +111,7 @@ Take the steps in this order. Each one runs, and its check passes, before the ne
 7. **Grow the fake world:** one check per rule and a seed runner. Check: each check fails on a planted bug, and both controls fail.
 8. **Add an exhaustive pass** over short runs. Check: it catches planted bugs that sampling misses.
 9. **Model the protocol in TLA+** if parties coordinate. Check: TLC passes the correct model and fails each configuration with a planted bug. Then, where the model's state maps onto the code's, replay its paths through the real code. Check: each correct path passes, and each planted bug's counterexample fails where it should.
-10. **Expose operations as actions** through the contract, not as handlers written separately for each surface. Make each change one write transaction once facts must survive a crash together, as the hub's store does, even with a single caller. Check: the agreement run over every surface.
+10. **Expose operations as actions** through the contract, not as handlers written separately for each surface. Make each change one write transaction once facts must survive a crash together, as the hub's store does, even with a single caller. Check: the agreement run over every surface, and for the transactions a simulator that crashes the service between writes and checks what a restart finds.
 
 ## How close it is to Tiger Style
 
@@ -152,7 +152,7 @@ Each step updates the status column of [PRINCIPLES.md](PRINCIPLES.md) as it land
 
 ## What it does not show yet
 
-- **Tracing through Effect's spans:** the simulator already records a trace of scheduler choices, delivery metadata and log lines, and the same seed gives the same trace ([src/sim/sim.spec.ts](src/sim/sim.spec.ts)). What is missing is tracing in the program itself: no file under `src/` uses Effect's spans or a tracer.
+- **Tracing through Effect's spans:** the simulator already records a trace of scheduler choices, delivery metadata and log lines, and the same seed with the same options gives the same trace ([src/sim/sim.spec.ts](src/sim/sim.spec.ts)). What is missing is tracing of the program's own steps: no file under `src/` defines a span or sets up a tracer or an exporter. Effect's HTTP client still makes a span for each request and, by default, adds a `traceparent` header to it, so the Slack Web API calls carry that header today.
 - **The remaining faults:** fault settings, clock jumps, deadlines and crashes at every point.
 - **Two simulator blind spots,** found by the swarm experiment: [two bugs no run reached](history/arch-poc/swarm/README.md#two-bugs-no-run-reached).
 - **The hub as its own process,** coordinating with the listener.
