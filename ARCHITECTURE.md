@@ -35,7 +35,7 @@ The core decides and the shell acts. The shell runs a step's effects in the orde
 - a frame with no envelope id that is neither `hello` nor `disconnect` is dropped with no log line;
 - Slack's disconnect frame is answered by closing the connection, which then reaches the core as a `closed` event.
 
-Every remaining frame, one with an envelope id, goes to the core as an `envelope` event. It carries no message when the frame is not a message event or its event does not decode, and on the current open connection the core answers that with an acknowledgement only. When the optional `recordFile` is set, the shell appends each raw frame to it before decoding, the dropped ones included.
+Every other frame goes to the core as an event: a `hello` as a `hello` event, and a frame with an envelope id as an `envelope` event. An envelope carries no message when the frame is not a message event or its event does not decode, and on the current open connection the core answers that with an acknowledgement only. When the optional `recordFile` is set, the shell appends each raw frame to it before decoding, the dropped ones included.
 
 The simulator replaces what lies under the services and keeps the program above them.
 
@@ -75,7 +75,7 @@ Input from outside is decoded where it enters, before any decision sees it, into
 - Web API answers, in stages: the answer's head, then its body ([src/slack-api.ts](src/slack-api.ts));
 - the session's JSON-RPC lines and the shape of its tool calls ([src/mcp.ts](src/mcp.ts)).
 
-When decoding fails, the issue formatter names the field and what was expected, never the value ([src/decode.ts](src/decode.ts)). Callers add a little to the log line on purpose: the envelope id of a malformed Socket Mode event, with anything shaped like a token redacted, and the ts of a history message that was skipped.
+When decoding fails, the issue formatter names the field and what was expected, never the value ([src/decode.ts](src/decode.ts)). One caller adds the `ts` of a history message that was skipped, which [RULES.md](RULES.md) allows. The shell also adds the envelope id of a Socket Mode event whose payload does not decode, with anything shaped like a token redacted. RULES.md does not list the envelope id among the values a log line may show, so the code and the rule disagree here, and which of them changes is open.
 
 **Checked by hand instead, for example:**
 
@@ -117,7 +117,7 @@ Principle: `simulator-runs-the-program`.
 - **Keeping the fake honest:** recordings of real Slack keep the fake honest. There are two so far, a channel join and a thread reply ([src/sim/conformance](src/sim/conformance)). A surprise from Slack becomes a recorded fixture first and a change to the fake second.
 - **The checks:** safety checks are attached to points where the fake world observes the program, for example each delivery to the session, each reaction call, and each write to stderr and to the disk. A reaction call the fake fails on purpose is still checked for the own bot's authorization, and is then recorded as a failed attempt without reaching the remaining reaction checks, such as the order of the marks. Progress checks run when a run settles ([src/sim/checker.ts](src/sim/checker.ts), [src/sim/world.ts](src/sim/world.ts)). Two controls must fail, so we know the checks can fail: a simulator option that suppresses deliveries, and one that fabricates them.
 - **The exhaustive pass:** [src/sim/exhaustive.ts](src/sim/exhaustive.ts) runs every valid sequence of the fake world's actions up to a depth, as the real program. It runs with sampled faults switched off and a tape of all-zero choices, the simplest choice each time. The tape is long but finite; if a run outran it, the seeded generator would take over.
-- **Replaying a failure:** a failing run is reported with its seed. Rerunning with the same seed and the same options gives the same run.
+- **Replaying a failure:** a failing sampled run is reported with its seed, and rerunning with the same seed and the same options gives the same run. The exhaustive pass reports a failing run by its sequence of actions.
 - **Outside the simulated program:** the drivers that start runs and report on them use real worker threads and wall-clock time.
 
 Run them with `bun run sim 2000 120` (2,000 seeds of 120 actions) and `bun run exhaustive 7`.
@@ -135,7 +135,7 @@ Where several parties must agree, the rules are also written as a TLA+ model:
   - One finding's counterexample is replayed through the core as a fixed test ([src/core.spec.ts](src/core.spec.ts)).
   - The models' paths are not replayed through the code yet. [spec/listener/README.md](spec/listener/README.md) says what that would take.
 - **The task hub:**
-  - Its model is in [spec/tasks](spec/tasks). An exporter picks representative paths from TLC's state graph, and CI replays them through the hub's real actions ([src/hub/sim/replay.ts](src/hub/sim/replay.ts), `bun run sim:hub:replay`).
+  - Its model is in [spec/tasks](spec/tasks/README.md). An exporter picks representative paths from TLC's state graph, and CI replays them through the hub's real actions ([src/hub/sim/replay.ts](src/hub/sim/replay.ts), `bun run sim:hub:replay`).
   - A counterexample that can't be replayed is reported as such, not run.
   - [src/hub/sim/model.ts](src/hub/sim/model.ts) is a second, plain implementation of the hub's rules. In the hub simulator it predicts each call's answer: the value of a success, and the tag of a typed failure, which is all the comparison checks for a failure.
 
@@ -205,7 +205,7 @@ Each step updates the status column of [PRINCIPLES.md](PRINCIPLES.md) as it land
 
 - **Function lengths:** `oxlint` with `max-lines-per-function` set to 0, which reports every function and its length.
 - **Casts:** `oxlint` with `typescript/consistent-type-assertions` set to `never`.
-- **Everything else:** line-by-line pattern matches over the non-test files. These are approximate. For example, the compound conditions are the lines that contain `if (` followed by `&&` or `||`, so a multi-line `if` counts only when its first line has one. A negation counts only when the `!` is on the same line as `if (`.
+- **Everything else:** line-by-line pattern matches over the non-test files. These are approximate. For example, the compound conditions are the lines that contain `if (` followed by `&&` or `||`, so a multi-line `if` counts only when its first line has one. A negation counts only when `!` directly follows `if (`.
 
 ## What it does not show yet
 
