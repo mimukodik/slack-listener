@@ -29,6 +29,13 @@ describe("offences", () => {
     expect(offences("// x\u001B[31mred")).toEqual([{ line: 1, reason }]);
   });
 
+  it("counts a byte order mark as two columns", () => {
+    expect(offences(`\uFEFF${"x".repeat(98)}`)).toEqual([]);
+    expect(offences(`\uFEFF${"x".repeat(99)}`)).toEqual([
+      { line: 1, reason: "101 columns, at most 100" },
+    ]);
+  });
+
   it("passes a tab written as an escape", () => {
     expect(offences('const a = "x\\ty";')).toEqual([]);
   });

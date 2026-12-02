@@ -46,13 +46,19 @@ export function offences(text: string, max: number = lineLengthMax): Offence[] {
   return found;
 }
 
+// Bun's own text() drops a leading byte order mark; this keeps it, so it is
+// counted like any other character.
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+
 async function main(): Promise<number> {
   let count = 0;
   for await (const file of new Bun.Glob("src/**/*.ts").scan({
     cwd: process.cwd(),
     dot: true,
   })) {
-    for (const { line, reason } of offences(await Bun.file(file).text())) {
+    for (const { line, reason } of offences(
+      decoder.decode(await Bun.file(file).arrayBuffer()),
+    )) {
       console.log(`${file}:${line}: ${reason}`);
       count += 1;
     }
