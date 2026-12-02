@@ -87,43 +87,47 @@ describe("the RPC surface", () => {
     expect(failures[2]).toMatchObject({ permission: permissions.read });
   });
 
-  it("takes the bearer from the Authorization header only, never from the RPC message", async () => {
-    const texts = await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const world = yield* makeWorld(actionsOf());
-          const answer = (request: Request) =>
-            Effect.promise(async () => (await world.fetch(request)).text());
-          return [
-            yield* answer(
-              post({}, "getReceipt", { eventId: "E1" }, [
-                ["authorization", "Bearer t-alice"],
-              ]),
-            ),
-            yield* answer(
-              post(
-                { authorization: "Bearer t-nobody" },
-                "getReceipt",
-                {
-                  eventId: "E1",
-                },
-                [["authorization", "Bearer t-alice"]],
+  it(
+    "takes the bearer from the Authorization header only, never from the RPC " +
+      "message",
+    async () => {
+      const texts = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const world = yield* makeWorld(actionsOf());
+            const answer = (request: Request) =>
+              Effect.promise(async () => (await world.fetch(request)).text());
+            return [
+              yield* answer(
+                post({}, "getReceipt", { eventId: "E1" }, [
+                  ["authorization", "Bearer t-alice"],
+                ]),
               ),
-            ),
-            yield* answer(
-              post({ authorization: "Bearer t-alice" }, "getReceipt", {
-                eventId: "E1",
-              }),
-            ),
-          ];
-        }),
-      ).pipe(Effect.provide(platformLayer)),
-    );
-    expect(texts[0]).toContain("Unauthenticated");
-    expect(texts[1]).toContain("Unauthenticated");
-    expect(texts[2]).toContain('"receipt":null');
-    expect(texts[2]).not.toContain("Unauthenticated");
-  });
+              yield* answer(
+                post(
+                  { authorization: "Bearer t-nobody" },
+                  "getReceipt",
+                  {
+                    eventId: "E1",
+                  },
+                  [["authorization", "Bearer t-alice"]],
+                ),
+              ),
+              yield* answer(
+                post({ authorization: "Bearer t-alice" }, "getReceipt", {
+                  eventId: "E1",
+                }),
+              ),
+            ];
+          }),
+        ).pipe(Effect.provide(platformLayer)),
+      );
+      expect(texts[0]).toContain("Unauthenticated");
+      expect(texts[1]).toContain("Unauthenticated");
+      expect(texts[2]).toContain('"receipt":null');
+      expect(texts[2]).not.toContain("Unauthenticated");
+    },
+  );
 
   it("sends a defect with no message, and the server reports it", async () => {
     const secret = "secret-detail-9c1e";

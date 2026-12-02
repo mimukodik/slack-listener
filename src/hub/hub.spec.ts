@@ -291,217 +291,229 @@ describe("the task hub's actions", () => {
 });
 
 describe("the inbox", () => {
-  it("lists the tasks waiting on a principal, longest first, with how long each has waited", async () => {
-    const ann = "slack-user-t0000-u0001";
-    const step = (
-      bearer: string,
-      action: string,
-      input: Record<string, unknown>,
-    ): Call => ({ action, input, bearer, surface: "rest" });
-    const ask = (taskId: string, requestKey: string) =>
-      step("h-agent1", "taskRequestInput", {
-        taskId,
-        requestKey,
-        question: "merge?",
-        options: ["yes", "no"],
-        waitingOn: ann,
-      });
-    const inbox = (principal: string) =>
-      step("h-ben", "taskWaiting", { principal, limit: 10 });
-    const claim = (requestKey: string) =>
-      step("h-agent1", "taskClaim", {
-        requestKey,
-        labels: [],
-        leaseMs: 60_000,
-      });
-    const timed: Timed = {
-      calls: [
-        step("h-ben", "taskCreate", {
-          requestKey: "c1",
-          title: "a",
+  it(
+    "lists the tasks waiting on a principal, longest first, with how long each has " +
+      "waited",
+    async () => {
+      const ann = "slack-user-t0000-u0001";
+      const step = (
+        bearer: string,
+        action: string,
+        input: Record<string, unknown>,
+      ): Call => ({ action, input, bearer, surface: "rest" });
+      const ask = (taskId: string, requestKey: string) =>
+        step("h-agent1", "taskRequestInput", {
+          taskId,
+          requestKey,
+          question: "merge?",
+          options: ["yes", "no"],
+          waitingOn: ann,
+        });
+      const inbox = (principal: string) =>
+        step("h-ben", "taskWaiting", { principal, limit: 10 });
+      const claim = (requestKey: string) =>
+        step("h-agent1", "taskClaim", {
+          requestKey,
           labels: [],
-        }),
-        step("h-ben", "taskCreate", {
-          requestKey: "c2",
-          title: "b",
-          labels: [],
-        }),
-        claim("k1"),
-        claim("k2"),
-        ask("T2", "q2"),
-        ask("T1", "q1"),
-        inbox(ann),
-        inbox("agent-a0002"),
-        step("h-ann", "taskAnswer", {
-          taskId: "T2",
-          requestKey: "a",
-          option: "yes",
-        }),
-        inbox(ann),
-      ],
-      at: [0, 0, 10, 10, 1000, 2500, 4000, 4000, 5000, 6000],
-    };
-    const run = await Effect.runPromise(
-      Effect.gen(function* () {
-        const beneath = yield* Clock.Clock;
-        const now = { ms: 0 };
-        return yield* runSequenceWith(hubFixture, timed.calls, "chosen", {
-          before: (index) => {
-            now.ms = timed.at[index] ?? now.ms;
-          },
-        }).pipe(
-          Effect.provideService(
-            Clock.Clock,
-            settableClock(beneath, () => now.ms),
-          ),
-        );
-      }).pipe(Effect.provide(hubPlatformLayer)),
-    );
-    const listed = (index: number) => {
-      const observation = run.observations[index];
-      if (observation?.kind !== "success") throw new Error("not a success");
-      const { tasks } = observation.value as {
-        tasks: Array<{ task: { id: string }; ageMs: number }>;
+          leaseMs: 60_000,
+        });
+      const timed: Timed = {
+        calls: [
+          step("h-ben", "taskCreate", {
+            requestKey: "c1",
+            title: "a",
+            labels: [],
+          }),
+          step("h-ben", "taskCreate", {
+            requestKey: "c2",
+            title: "b",
+            labels: [],
+          }),
+          claim("k1"),
+          claim("k2"),
+          ask("T2", "q2"),
+          ask("T1", "q1"),
+          inbox(ann),
+          inbox("agent-a0002"),
+          step("h-ann", "taskAnswer", {
+            taskId: "T2",
+            requestKey: "a",
+            option: "yes",
+          }),
+          inbox(ann),
+        ],
+        at: [0, 0, 10, 10, 1000, 2500, 4000, 4000, 5000, 6000],
       };
-      return tasks.map((each) => [each.task.id, each.ageMs]);
-    };
-    expect(listed(6)).toEqual([
-      ["T2", 3000],
-      ["T1", 1500],
-    ]);
-    expect(listed(7)).toEqual([]);
-    expect(listed(9)).toEqual([["T1", 3500]]);
-  });
+      const run = await Effect.runPromise(
+        Effect.gen(function* () {
+          const beneath = yield* Clock.Clock;
+          const now = { ms: 0 };
+          return yield* runSequenceWith(hubFixture, timed.calls, "chosen", {
+            before: (index) => {
+              now.ms = timed.at[index] ?? now.ms;
+            },
+          }).pipe(
+            Effect.provideService(
+              Clock.Clock,
+              settableClock(beneath, () => now.ms),
+            ),
+          );
+        }).pipe(Effect.provide(hubPlatformLayer)),
+      );
+      const listed = (index: number) => {
+        const observation = run.observations[index];
+        if (observation?.kind !== "success") throw new Error("not a success");
+        const { tasks } = observation.value as {
+          tasks: Array<{ task: { id: string }; ageMs: number }>;
+        };
+        return tasks.map((each) => [each.task.id, each.ageMs]);
+      };
+      expect(listed(6)).toEqual([
+        ["T2", 3000],
+        ["T1", 1500],
+      ]);
+      expect(listed(7)).toEqual([]);
+      expect(listed(9)).toEqual([["T1", 3500]]);
+    },
+  );
 });
 
 describe("claim order", () => {
   // The TLC lasso from the TLA+ spike (design-oldestFirstStarves): with
   // oldest-first claims, one worker reclaims t1 each time it lapses, and t2
   // never runs. Least recently claimed first takes turns.
-  it("ends a lease at its expiry instant: the old holder is refused there and a new claim succeeds", async () => {
-    const step = (
-      bearer: string,
-      action: string,
-      input: Record<string, unknown>,
-    ): Call => ({ action, input, bearer, surface: "direct" });
-    const timed: Timed = {
-      calls: [
-        step("h-ann", "taskCreate", {
-          requestKey: "c",
-          title: "t",
-          labels: [],
-        }),
-        step("h-agent1", "taskClaim", {
-          requestKey: "a",
-          labels: [],
-          leaseMs: 1000,
-        }),
-        step("h-agent2", "taskClaim", {
-          requestKey: "b",
-          labels: [],
-          leaseMs: 1000,
-        }),
-        step("h-agent1", "taskRenew", {
-          taskId: "T1",
-          requestKey: "r",
-          leaseMs: 1000,
-        }),
-        step("h-agent2", "taskClaim", {
-          requestKey: "d",
-          labels: [],
-          leaseMs: 1000,
-        }),
-      ],
-      // Claimed at 10 for 1000 ms: live at 1009, lapsed at 1010.
-      at: [0, 10, 1009, 1010, 1010],
-    };
-    const run = await Effect.runPromise(
-      Effect.gen(function* () {
-        const beneath = yield* Clock.Clock;
-        const now = { ms: 0 };
-        return yield* runSequenceWith(hubFixture, timed.calls, "chosen", {
-          before: (index) => {
-            now.ms = timed.at[index] ?? now.ms;
-          },
-        }).pipe(
-          Effect.provideService(
-            Clock.Clock,
-            settableClock(beneath, () => now.ms),
-          ),
-        );
-      }).pipe(Effect.provide(hubPlatformLayer)),
-    );
-    const shape = run.observations.map((observation) =>
-      observation.kind === "failure"
-        ? (observation.error as { _tag: string })._tag
-        : observation.kind === "success"
-          ? ((observation.value as { _tag?: string })._tag ?? "success")
-          : observation.kind,
-    );
-    expect(shape).toEqual([
-      "success",
-      "Claimed",
-      "NoneReady",
-      "LeaseNotHeld",
-      "Claimed",
-    ]);
-  });
+  it(
+    "ends a lease at its expiry instant: the old holder is refused there and a new claim " +
+      "succeeds",
+    async () => {
+      const step = (
+        bearer: string,
+        action: string,
+        input: Record<string, unknown>,
+      ): Call => ({ action, input, bearer, surface: "direct" });
+      const timed: Timed = {
+        calls: [
+          step("h-ann", "taskCreate", {
+            requestKey: "c",
+            title: "t",
+            labels: [],
+          }),
+          step("h-agent1", "taskClaim", {
+            requestKey: "a",
+            labels: [],
+            leaseMs: 1000,
+          }),
+          step("h-agent2", "taskClaim", {
+            requestKey: "b",
+            labels: [],
+            leaseMs: 1000,
+          }),
+          step("h-agent1", "taskRenew", {
+            taskId: "T1",
+            requestKey: "r",
+            leaseMs: 1000,
+          }),
+          step("h-agent2", "taskClaim", {
+            requestKey: "d",
+            labels: [],
+            leaseMs: 1000,
+          }),
+        ],
+        // Claimed at 10 for 1000 ms: live at 1009, lapsed at 1010.
+        at: [0, 10, 1009, 1010, 1010],
+      };
+      const run = await Effect.runPromise(
+        Effect.gen(function* () {
+          const beneath = yield* Clock.Clock;
+          const now = { ms: 0 };
+          return yield* runSequenceWith(hubFixture, timed.calls, "chosen", {
+            before: (index) => {
+              now.ms = timed.at[index] ?? now.ms;
+            },
+          }).pipe(
+            Effect.provideService(
+              Clock.Clock,
+              settableClock(beneath, () => now.ms),
+            ),
+          );
+        }).pipe(Effect.provide(hubPlatformLayer)),
+      );
+      const shape = run.observations.map((observation) =>
+        observation.kind === "failure"
+          ? (observation.error as { _tag: string })._tag
+          : observation.kind === "success"
+            ? ((observation.value as { _tag?: string })._tag ?? "success")
+            : observation.kind,
+      );
+      expect(shape).toEqual([
+        "success",
+        "Claimed",
+        "NoneReady",
+        "LeaseNotHeld",
+        "Claimed",
+      ]);
+    },
+  );
 
-  it("takes the task claimed least recently, so a task that keeps lapsing starves no other", async () => {
-    const step = (
-      bearer: string,
-      action: string,
-      input: Record<string, unknown>,
-    ): Call => ({ action, input, bearer, surface: "direct" });
-    const claim = (requestKey: string) =>
-      step("h-agent1", "taskClaim", {
-        requestKey,
-        labels: [],
-        leaseMs: 1000,
+  it(
+    "takes the task claimed least recently, so a task that keeps lapsing starves no " +
+      "other",
+    async () => {
+      const step = (
+        bearer: string,
+        action: string,
+        input: Record<string, unknown>,
+      ): Call => ({ action, input, bearer, surface: "direct" });
+      const claim = (requestKey: string) =>
+        step("h-agent1", "taskClaim", {
+          requestKey,
+          labels: [],
+          leaseMs: 1000,
+        });
+      const timed: Timed = {
+        calls: [
+          step("h-ann", "taskCreate", {
+            requestKey: "c1",
+            title: "t1",
+            labels: [],
+          }),
+          step("h-ann", "taskCreate", {
+            requestKey: "c2",
+            title: "t2",
+            labels: [],
+          }),
+          claim("k1"),
+          claim("k2"),
+          claim("k3"),
+          claim("k4"),
+        ],
+        at: [0, 0, 10, 2000, 4000, 6000],
+      };
+      const run = await Effect.runPromise(
+        Effect.gen(function* () {
+          const beneath = yield* Clock.Clock;
+          const now = { ms: 0 };
+          return yield* runSequenceWith(hubFixture, timed.calls, "chosen", {
+            before: (index) => {
+              now.ms = timed.at[index] ?? now.ms;
+            },
+          }).pipe(
+            Effect.provideService(
+              Clock.Clock,
+              settableClock(beneath, () => now.ms),
+            ),
+          );
+        }).pipe(Effect.provide(hubPlatformLayer)),
+      );
+      const claimed = run.observations.slice(2).map((observation) => {
+        if (observation.kind !== "success") throw new Error("not a success");
+        return (observation.value as { task: { id: string } }).task.id;
       });
-    const timed: Timed = {
-      calls: [
-        step("h-ann", "taskCreate", {
-          requestKey: "c1",
-          title: "t1",
-          labels: [],
-        }),
-        step("h-ann", "taskCreate", {
-          requestKey: "c2",
-          title: "t2",
-          labels: [],
-        }),
-        claim("k1"),
-        claim("k2"),
-        claim("k3"),
-        claim("k4"),
-      ],
-      at: [0, 0, 10, 2000, 4000, 6000],
-    };
-    const run = await Effect.runPromise(
-      Effect.gen(function* () {
-        const beneath = yield* Clock.Clock;
-        const now = { ms: 0 };
-        return yield* runSequenceWith(hubFixture, timed.calls, "chosen", {
-          before: (index) => {
-            now.ms = timed.at[index] ?? now.ms;
-          },
-        }).pipe(
-          Effect.provideService(
-            Clock.Clock,
-            settableClock(beneath, () => now.ms),
-          ),
-        );
-      }).pipe(Effect.provide(hubPlatformLayer)),
-    );
-    const claimed = run.observations.slice(2).map((observation) => {
-      if (observation.kind !== "success") throw new Error("not a success");
-      return (observation.value as { task: { id: string } }).task.id;
-    });
-    // t1 lapsed at 1010: t2 was never claimed, so it goes first. Then both
-    // have lapsed and t1 was claimed longer ago, and so on in turn.
-    expect(claimed).toEqual(["T1", "T2", "T1", "T2"]);
-  });
+      // t1 lapsed at 1010: t2 was never claimed, so it goes first. Then both
+      // have lapsed and t1 was claimed longer ago, and so on in turn.
+      expect(claimed).toEqual(["T1", "T2", "T1", "T2"]);
+    },
+  );
 });
 
 describe("what a hub handler receives", () => {
@@ -513,96 +525,100 @@ describe("what a hub handler receives", () => {
     direct: "direct",
   };
 
-  it("is the principal, on exactly the services its surface was built with, for every action", async () => {
-    const built = new Map<string, readonly string[]>();
-    const seen: Array<{
-      readonly surface: string;
-      readonly principal: string;
-      readonly keys: string[];
-    }> = [];
-    const current = { surface: "" };
-    const inputs: Record<string, Record<string, unknown>> = {
-      taskCreate: { requestKey: "k", title: "t", labels: [] },
-      taskClaim: { requestKey: "k", labels: [], leaseMs: 10 },
-      taskRenew: { taskId: "T1", requestKey: "k", leaseMs: 10 },
-      taskRequestInput: {
-        taskId: "T1",
-        requestKey: "k",
-        question: "q",
-        options: ["a", "b"],
-        waitingOn: "agent-a0001",
-      },
-      taskAnswer: { taskId: "T1", requestKey: "k", option: "a" },
-      taskAmend: { taskId: "T1", requestKey: "k", instructions: "i" },
-      taskCancel: { taskId: "T1", requestKey: "k" },
-      taskComplete: { taskId: "T1", requestKey: "k", text: "t", url: null },
-      taskFail: { taskId: "T1", requestKey: "k", reason: "r" },
-      taskGet: { taskId: "T1" },
-      taskEvents: { after: 0, limit: 5 },
-      taskWaiting: { principal: "agent-a0001", limit: 5 },
-    };
-    await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const { actions } = yield* hubActionsOver;
-          const inspected = actions.map((action) => ({
-            ...action,
-            handler: (given: never, who: string) =>
-              Effect.gen(function* () {
-                const context = yield* Effect.context<never>();
-                seen.push({
-                  surface: current.surface,
-                  principal: who,
-                  keys: [...context.mapUnsafe.keys()].sort(),
+  it(
+    "is the principal, on exactly the services its surface was built with, for every " +
+      "action",
+    async () => {
+      const built = new Map<string, readonly string[]>();
+      const seen: Array<{
+        readonly surface: string;
+        readonly principal: string;
+        readonly keys: string[];
+      }> = [];
+      const current = { surface: "" };
+      const inputs: Record<string, Record<string, unknown>> = {
+        taskCreate: { requestKey: "k", title: "t", labels: [] },
+        taskClaim: { requestKey: "k", labels: [], leaseMs: 10 },
+        taskRenew: { taskId: "T1", requestKey: "k", leaseMs: 10 },
+        taskRequestInput: {
+          taskId: "T1",
+          requestKey: "k",
+          question: "q",
+          options: ["a", "b"],
+          waitingOn: "agent-a0001",
+        },
+        taskAnswer: { taskId: "T1", requestKey: "k", option: "a" },
+        taskAmend: { taskId: "T1", requestKey: "k", instructions: "i" },
+        taskCancel: { taskId: "T1", requestKey: "k" },
+        taskComplete: { taskId: "T1", requestKey: "k", text: "t", url: null },
+        taskFail: { taskId: "T1", requestKey: "k", reason: "r" },
+        taskGet: { taskId: "T1" },
+        taskEvents: { after: 0, limit: 5 },
+        taskWaiting: { principal: "agent-a0001", limit: 5 },
+      };
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const { actions } = yield* hubActionsOver;
+            const inspected = actions.map((action) => ({
+              ...action,
+              handler: (given: never, who: string) =>
+                Effect.gen(function* () {
+                  const context = yield* Effect.context<never>();
+                  seen.push({
+                    surface: current.surface,
+                    principal: who,
+                    keys: [...context.mapUnsafe.keys()].sort(),
+                  });
+                  return yield* action.handler(given, who);
+                }),
+            }));
+            const world = yield* makeWorld(inspected);
+            for (const surface of surfaces) {
+              current.surface = surface;
+              for (const action of actions)
+                yield* world.call({
+                  action: action.name,
+                  input: inputs[action.name] ?? {},
+                  bearer: "h-ann",
+                  surface,
                 });
-                return yield* action.handler(given, who);
-              }),
-          }));
-          const world = yield* makeWorld(inspected);
-          for (const surface of surfaces) {
-            current.surface = surface;
-            for (const action of actions)
-              yield* world.call({
-                action: action.name,
-                input: inputs[action.name] ?? {},
-                bearer: "h-ann",
-                surface,
-              });
-          }
-        }),
-      ).pipe(
-        Effect.provide(
-          Layer.merge(sqliteStoreLayer(":memory:"), hubPlatformLayer),
+            }
+          }),
+        ).pipe(
+          Effect.provide(
+            Layer.merge(sqliteStoreLayer(":memory:"), hubPlatformLayer),
+          ),
+          Effect.provideService(SurfaceServices, {
+            built: (surface, keys) => {
+              built.set(surface, [...keys].sort());
+            },
+          }),
         ),
-        Effect.provideService(SurfaceServices, {
-          built: (surface, keys) => {
-            built.set(surface, [...keys].sort());
-          },
-        }),
-      ),
-    );
-    // Every action reached its handler on every surface (atoms read a query
-    // twice: once when mounted, once refreshed).
-    for (const surface of surfaces)
-      expect(
-        new Set(
-          seen
-            .filter((each) => each.surface === surface)
-            .map((each) => each.keys.join(",")),
-        ).size,
-      ).toBe(1);
-    expect(seen.length).toBeGreaterThanOrEqual(
-      surfaces.length * Object.keys(inputs).length,
-    );
-    for (const each of seen) {
-      expect(each.principal).toBe("slack-user-t0000-u0001");
-      const expected = built.get(
-        servedBy[each.surface as keyof typeof servedBy],
       );
-      expect(expected).toBeDefined();
-      expect(each.keys).toEqual([...(expected ?? [])]);
-    }
-  });
+      // Every action reached its handler on every surface (atoms read a query
+      // twice: once when mounted, once refreshed).
+      for (const surface of surfaces)
+        expect(
+          new Set(
+            seen
+              .filter((each) => each.surface === surface)
+              .map((each) => each.keys.join(",")),
+          ).size,
+        ).toBe(1);
+      expect(seen.length).toBeGreaterThanOrEqual(
+        surfaces.length * Object.keys(inputs).length,
+      );
+      for (const each of seen) {
+        expect(each.principal).toBe("slack-user-t0000-u0001");
+        const expected = built.get(
+          servedBy[each.surface as keyof typeof servedBy],
+        );
+        expect(expected).toBeDefined();
+        expect(each.keys).toEqual([...(expected ?? [])]);
+      }
+    },
+  );
 });
 
 describe("the hub's store", () => {

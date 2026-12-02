@@ -166,30 +166,34 @@ describe("channel server", () => {
     expect(reply(6)?.result).toMatchObject({ isError: false });
   });
 
-  it("refuses to deliver before the session initialized, then writes one notification", async () => {
-    const stdio = session();
-    const program = Effect.gen(function* () {
-      const channel = yield* ChannelServer.make({
-        name: "slack",
-        version: "0.0.0",
-        instructions: channelInstructions,
-        log: () => Effect.void,
+  it(
+    "refuses to deliver before the session initialized, then writes one " +
+      "notification",
+    async () => {
+      const stdio = session();
+      const program = Effect.gen(function* () {
+        const channel = yield* ChannelServer.make({
+          name: "slack",
+          version: "0.0.0",
+          instructions: channelInstructions,
+          log: () => Effect.void,
+        });
+        const early = yield* Effect.result(channel.notify("hi", { ts: "1.2" }));
+        expect(early._tag).toBe("Failure");
+        stdio.send(initialized);
+        yield* Deferred.await(channel.initialized);
+        yield* channel.notify("hi", { ts: "1.2" });
       });
-      const early = yield* Effect.result(channel.notify("hi", { ts: "1.2" }));
-      expect(early._tag).toBe("Failure");
-      stdio.send(initialized);
-      yield* Deferred.await(channel.initialized);
-      yield* channel.notify("hi", { ts: "1.2" });
-    });
-    await Effect.runPromise(
-      program.pipe(Effect.scoped, Effect.provide(stdio.layer)),
-    );
-    expect(stdio.lines.at(-1)).toEqual({
-      jsonrpc: "2.0",
-      method: "notifications/claude/channel",
-      params: { content: "hi", meta: { ts: "1.2" } },
-    });
-  });
+      await Effect.runPromise(
+        program.pipe(Effect.scoped, Effect.provide(stdio.layer)),
+      );
+      expect(stdio.lines.at(-1)).toEqual({
+        jsonrpc: "2.0",
+        method: "notifications/claude/channel",
+        params: { content: "hi", meta: { ts: "1.2" } },
+      });
+    },
+  );
 
   // R22: a line that does not decode gets the JSON-RPC error the spec
   // names, and the server keeps reading.
@@ -544,7 +548,9 @@ describe("R19: the state file as read", () => {
 
 describe("R6: tokens stay secret", () => {
   it("redacts bot, user and app tokens from any log line", () => {
-    const line = `failed with xoxb-${"1".repeat(10)}-abc and xapp-1-${"A".repeat(8)} and xoxp-${"2".repeat(6)}`;
+    const line =
+      `failed with xoxb-${"1".repeat(10)}-abc and xapp-1-${"A".repeat(8)} and ` +
+      `xoxp-${"2".repeat(6)}`;
     expect(redact(line)).toBe("failed with [token] and [token] and [token]");
   });
 });
@@ -936,51 +942,55 @@ describe("the shell as an Effect program", () => {
     expect(stderr).toContain("slack sent a frame that is not JSON");
   });
 
-  it("R20: acknowledges an envelope whose event does not decode, and delivers nothing of it", async () => {
-    const { acks, stderr } = await malformedFrames((socket, nowTs) => {
-      const message = {
-        type: "message",
-        channel: "C0WATCH001",
-        user: "U0OTHER01",
-        text: "quoted words",
-      };
-      socket.frame(envelope("ENOTS", message));
-      socket.frame(envelope("ETSTYPE", { ...message, ts: 1795099386 }));
-      socket.frame(envelope("ETEXT", { ...message, text: 5, ts: nowTs() }));
-      socket.frame(
-        envelope("EEDIT", {
+  it(
+    "R20: acknowledges an envelope whose event does not decode, and delivers nothing of " +
+      "it",
+    async () => {
+      const { acks, stderr } = await malformedFrames((socket, nowTs) => {
+        const message = {
           type: "message",
-          subtype: "message_changed",
           channel: "C0WATCH001",
-          ts: nowTs(),
-          message: { ...message, ts: nowTs(), edited: { user: "U0OTHER01" } },
-        }),
-      );
-      socket.frame({
-        type: "events_api",
-        envelope_id: "EPAYLOAD",
-        payload: "quoted words",
+          user: "U0OTHER01",
+          text: "quoted words",
+        };
+        socket.frame(envelope("ENOTS", message));
+        socket.frame(envelope("ETSTYPE", { ...message, ts: 1795099386 }));
+        socket.frame(envelope("ETEXT", { ...message, text: 5, ts: nowTs() }));
+        socket.frame(
+          envelope("EEDIT", {
+            type: "message",
+            subtype: "message_changed",
+            channel: "C0WATCH001",
+            ts: nowTs(),
+            message: { ...message, ts: nowTs(), edited: { user: "U0OTHER01" } },
+          }),
+        );
+        socket.frame({
+          type: "events_api",
+          envelope_id: "EPAYLOAD",
+          payload: "quoted words",
+        });
+        // Not a message: acknowledged and dropped, as before.
+        socket.frame(
+          envelope("EREACTION", { type: "reaction_added", reaction: "eyes" }),
+        );
       });
-      // Not a message: acknowledged and dropped, as before.
-      socket.frame(
-        envelope("EREACTION", { type: "reaction_added", reaction: "eyes" }),
+      expect(acks).toEqual(
+        [
+          "ENOTS",
+          "ETSTYPE",
+          "ETEXT",
+          "EEDIT",
+          "EPAYLOAD",
+          "EREACTION",
+          "EVALID",
+        ].map((id) => JSON.stringify({ envelope_id: id })),
       );
-    });
-    expect(acks).toEqual(
-      [
-        "ENOTS",
-        "ETSTYPE",
-        "ETEXT",
-        "EEDIT",
-        "EPAYLOAD",
-        "EREACTION",
-        "EVALID",
-      ].map((id) => JSON.stringify({ envelope_id: id })),
-    );
-    for (const id of ["ENOTS", "ETSTYPE", "ETEXT", "EEDIT", "EPAYLOAD"])
-      expect(stderr).toContain(`envelope ${id} that does not decode`);
-    expect(stderr).not.toContain("EREACTION that does not decode");
-  });
+      for (const id of ["ENOTS", "ETSTYPE", "ETEXT", "EEDIT", "EPAYLOAD"])
+        expect(stderr).toContain(`envelope ${id} that does not decode`);
+      expect(stderr).not.toContain("EREACTION that does not decode");
+    },
+  );
 
   // Slack closes the socket after a disconnect frame whatever its reason
   // says, so the listener reconnects as it did before decoding.
@@ -1219,7 +1229,8 @@ function virtualShell(
           : "",
     );
     calls.push(
-      `${runtime.nowMs - simStartMs} ${method}${params.has("timestamp") ? ` ${params.get("timestamp") ?? ""}` : ""}`,
+      `${runtime.nowMs - simStartMs} ` +
+        `${method}${params.has("timestamp") ? ` ${params.get("timestamp") ?? ""}` : ""}`,
     );
     return new Response(JSON.stringify(slack(method, params)), {
       status: 200,
@@ -1308,50 +1319,54 @@ describe("retries on a virtual clock", () => {
   });
 
   // R8: 1 s doubling, capped at 60 s; going live starts the run over.
-  it("R8: reconnects after 1, 2, 4 … 32 s, then every 60 s, and starts over once live", async () => {
-    for (const seed of [1, 2, 3]) {
-      let opens = 0;
-      // The first nine opens fail, the tenth goes live, and its socket drops
-      // 10 s later; the eleventh fails and the twelfth goes live again.
-      const failing = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 11]);
-      const shell = virtualShell(
-        seed,
-        (method) => {
-          if (method !== "apps.connections.open")
-            return slackBodies[method] ?? { ok: false };
-          opens += 1;
-          return failing.has(opens)
-            ? { ok: false, error: "internal_error" }
-            : (slackBodies[method] ?? { ok: false });
-        },
-        (socket, runtime) => {
-          const first = opens === 10;
-          runtime.at(1, () => socket.open());
-          runtime.at(2, () => socket.frame({ type: "hello" }));
-          if (first) runtime.at(10_000, () => socket.close(1006));
-        },
-      );
-      await shell.run(300_000);
-      expect(gaps(shell.calls, "apps.connections.open")).toEqual([
-        1000,
-        2000,
-        4000,
-        8000,
-        16000,
-        32000,
-        60000,
-        60000,
-        60000,
-        // The tenth went live and its socket closed 10 s later; the wait
-        // after that is 1 s again, not 60.
-        10_000 + 1000,
-        2000,
-      ]);
-      expect(shell.stdio.stderr.join("")).toContain(
-        "slack connection connect_failed: apps.connections.open: internal_error",
-      );
-    }
-  });
+  it(
+    "R8: reconnects after 1, 2, 4 … 32 s, then every 60 s, and starts over once " +
+      "live",
+    async () => {
+      for (const seed of [1, 2, 3]) {
+        let opens = 0;
+        // The first nine opens fail, the tenth goes live, and its socket drops
+        // 10 s later; the eleventh fails and the twelfth goes live again.
+        const failing = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 11]);
+        const shell = virtualShell(
+          seed,
+          (method) => {
+            if (method !== "apps.connections.open")
+              return slackBodies[method] ?? { ok: false };
+            opens += 1;
+            return failing.has(opens)
+              ? { ok: false, error: "internal_error" }
+              : (slackBodies[method] ?? { ok: false });
+          },
+          (socket, runtime) => {
+            const first = opens === 10;
+            runtime.at(1, () => socket.open());
+            runtime.at(2, () => socket.frame({ type: "hello" }));
+            if (first) runtime.at(10_000, () => socket.close(1006));
+          },
+        );
+        await shell.run(300_000);
+        expect(gaps(shell.calls, "apps.connections.open")).toEqual([
+          1000,
+          2000,
+          4000,
+          8000,
+          16000,
+          32000,
+          60000,
+          60000,
+          60000,
+          // The tenth went live and its socket closed 10 s later; the wait
+          // after that is 1 s again, not 60.
+          10_000 + 1000,
+          2000,
+        ]);
+        expect(shell.stdio.stderr.join("")).toContain(
+          "slack connection connect_failed: apps.connections.open: internal_error",
+        );
+      }
+    },
+  );
 
   // R8: a failed catch-up read waits on the connection's run too, so it
   // continues the wait a failed open started.
@@ -1472,119 +1487,130 @@ describe("retries on a virtual clock", () => {
     expect(stderr).not.toContain("quoted words");
   });
 
-  it("R21: a thread's replies page skips a reply that does not decode and reads the rest", async () => {
-    const parentTs = msToTs(simStartMs + 1);
-    const badTs = msToTs(simStartMs + 2);
-    const goodTs = msToTs(simStartMs + 3);
-    const parent = {
-      type: "message",
-      user: "U0OTHER01",
-      text: "a parent",
-      ts: parentTs,
-      thread_ts: parentTs,
-      reply_count: 2,
-      latest_reply: goodTs,
-    };
-    const shell = virtualShell(
-      1,
-      (method) =>
-        method === "conversations.history"
-          ? { ok: true, messages: [parent] }
-          : method === "conversations.replies"
-            ? {
-                ok: true,
-                messages: [
-                  parent,
-                  {
-                    type: "message",
-                    user: "U0OTHER01",
-                    text: 5,
-                    ts: badTs,
-                    thread_ts: parentTs,
-                  },
-                  {
-                    type: "message",
-                    user: "U0OTHER01",
-                    text: "a good reply",
-                    ts: goodTs,
-                    thread_ts: parentTs,
-                  },
-                ],
-              }
-            : (slackBodies[method] ?? { ok: false }),
-      (socket, runtime) => {
-        runtime.at(1, () => socket.open());
-        runtime.at(2, () => socket.frame({ type: "hello" }));
-      },
-    );
-    await shell.run(60_000);
-    const delivered = shell.stdio.lines
-      .filter((line) => line.method === "notifications/claude/channel")
-      .map((line) => JSON.stringify(line));
-    expect(delivered.some((line) => line.includes("a good reply"))).toBe(true);
-    expect(delivered.some((line) => line.includes(badTs))).toBe(false);
-    expect(shell.stdio.stderr.join("")).toContain(
-      `catch-up skipped message ${badTs} in conversations.replies that does not decode at text:`,
-    );
-  });
+  it(
+    "R21: a thread's replies page skips a reply that does not decode and reads the " +
+      "rest",
+    async () => {
+      const parentTs = msToTs(simStartMs + 1);
+      const badTs = msToTs(simStartMs + 2);
+      const goodTs = msToTs(simStartMs + 3);
+      const parent = {
+        type: "message",
+        user: "U0OTHER01",
+        text: "a parent",
+        ts: parentTs,
+        thread_ts: parentTs,
+        reply_count: 2,
+        latest_reply: goodTs,
+      };
+      const shell = virtualShell(
+        1,
+        (method) =>
+          method === "conversations.history"
+            ? { ok: true, messages: [parent] }
+            : method === "conversations.replies"
+              ? {
+                  ok: true,
+                  messages: [
+                    parent,
+                    {
+                      type: "message",
+                      user: "U0OTHER01",
+                      text: 5,
+                      ts: badTs,
+                      thread_ts: parentTs,
+                    },
+                    {
+                      type: "message",
+                      user: "U0OTHER01",
+                      text: "a good reply",
+                      ts: goodTs,
+                      thread_ts: parentTs,
+                    },
+                  ],
+                }
+              : (slackBodies[method] ?? { ok: false }),
+        (socket, runtime) => {
+          runtime.at(1, () => socket.open());
+          runtime.at(2, () => socket.frame({ type: "hello" }));
+        },
+      );
+      await shell.run(60_000);
+      const delivered = shell.stdio.lines
+        .filter((line) => line.method === "notifications/claude/channel")
+        .map((line) => JSON.stringify(line));
+      expect(delivered.some((line) => line.includes("a good reply"))).toBe(
+        true,
+      );
+      expect(delivered.some((line) => line.includes(badTs))).toBe(false);
+      expect(shell.stdio.stderr.join("")).toContain(
+        `catch-up skipped message ${badTs} in conversations.replies that does not decode at text:`,
+      );
+    },
+  );
 
   // R21 with R7: a thread parent that does not decode is not delivered, but
   // its thread is still read, so a reply posted in the gap is delivered. The
   // reviewer's probe: a parent with bot_id null, one reply.
-  it("R21: a thread parent that does not decode still has its replies read and delivered", async () => {
-    const parentTs = msToTs(simStartMs + 1);
-    const replyTs = msToTs(simStartMs + 2);
-    const parent = {
-      type: "message",
-      user: "U0OTHER01",
-      text: "quoted words",
-      ts: parentTs,
-      bot_id: null,
-      thread_ts: parentTs,
-      reply_count: 1,
-      latest_reply: replyTs,
-    };
-    const shell = virtualShell(
-      1,
-      (method) =>
-        method === "conversations.history"
-          ? { ok: true, messages: [parent] }
-          : method === "conversations.replies"
-            ? {
-                ok: true,
-                messages: [
-                  parent,
-                  {
-                    type: "message",
-                    user: "U0OTHER01",
-                    text: "a reply under an unreadable parent",
-                    ts: replyTs,
-                    thread_ts: parentTs,
-                  },
-                ],
-              }
-            : (slackBodies[method] ?? { ok: false }),
-      (socket, runtime) => {
-        runtime.at(1, () => socket.open());
-        runtime.at(2, () => socket.frame({ type: "hello" }));
-      },
-    );
-    await shell.run(60_000);
-    expect(
-      shell.calls.filter((call) => call.endsWith(" conversations.replies")),
-    ).not.toHaveLength(0);
-    const delivered = shell.stdio.lines
-      .filter((line) => line.method === "notifications/claude/channel")
-      .map((line) => JSON.stringify(line));
-    expect(delivered).toHaveLength(1);
-    expect(delivered[0]).toContain("a reply under an unreadable parent");
-    expect(delivered[0]).toContain(replyTs);
-    const stderr = shell.stdio.stderr.join("");
-    expect(stderr).toContain(
-      `catch-up skipped message ${parentTs} in conversations.history that does not decode at bot_id:`,
-    );
-    expect(stderr).not.toContain("quoted words");
-  });
+  it(
+    "R21: a thread parent that does not decode still has its replies read and " +
+      "delivered",
+    async () => {
+      const parentTs = msToTs(simStartMs + 1);
+      const replyTs = msToTs(simStartMs + 2);
+      const parent = {
+        type: "message",
+        user: "U0OTHER01",
+        text: "quoted words",
+        ts: parentTs,
+        bot_id: null,
+        thread_ts: parentTs,
+        reply_count: 1,
+        latest_reply: replyTs,
+      };
+      const shell = virtualShell(
+        1,
+        (method) =>
+          method === "conversations.history"
+            ? { ok: true, messages: [parent] }
+            : method === "conversations.replies"
+              ? {
+                  ok: true,
+                  messages: [
+                    parent,
+                    {
+                      type: "message",
+                      user: "U0OTHER01",
+                      text: "a reply under an unreadable parent",
+                      ts: replyTs,
+                      thread_ts: parentTs,
+                    },
+                  ],
+                }
+              : (slackBodies[method] ?? { ok: false }),
+        (socket, runtime) => {
+          runtime.at(1, () => socket.open());
+          runtime.at(2, () => socket.frame({ type: "hello" }));
+        },
+      );
+      await shell.run(60_000);
+      expect(
+        shell.calls.filter((call) => call.endsWith(" conversations.replies")),
+      ).not.toHaveLength(0);
+      const delivered = shell.stdio.lines
+        .filter((line) => line.method === "notifications/claude/channel")
+        .map((line) => JSON.stringify(line));
+      expect(delivered).toHaveLength(1);
+      expect(delivered[0]).toContain("a reply under an unreadable parent");
+      expect(delivered[0]).toContain(replyTs);
+      const stderr = shell.stdio.stderr.join("");
+      expect(stderr).toContain(
+        `catch-up skipped message ${parentTs} in conversations.history that does not decode at ` +
+          `bot_id:`,
+      );
+      expect(stderr).not.toContain("quoted words");
+    },
+  );
 
   // R21: an open whose answer does not decode is a failed open (R8).
   it("R21: an open that does not decode is tried again after 1 and 2 s", async () => {

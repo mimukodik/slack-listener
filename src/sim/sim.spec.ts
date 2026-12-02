@@ -62,11 +62,15 @@ describe("kept runs", () => {
   // socket before the listener acknowledged it, once on its own and once
   // in hello's resend of what is unacknowledged. The listener acknowledged
   // each delivery, as it must; the checker once counted that as twice.
-  it("R20: an envelope that does not decode, sent twice, may be acknowledged twice (seed 30)", async () => {
-    const result = await runSimulation({ seed: 30, tape: [137340] });
-    expect(result.failure).toBeNull();
-    expect(result.coverage.malformedEnvelopes).toBeGreaterThan(0);
-  });
+  it(
+    "R20: an envelope that does not decode, sent twice, may be acknowledged twice (seed " +
+      "30)",
+    async () => {
+      const result = await runSimulation({ seed: 30, tape: [137340] });
+      expect(result.failure).toBeNull();
+      expect(result.coverage.malformedEnvelopes).toBeGreaterThan(0);
+    },
+  );
 });
 
 describe("sampled pass", () => {
