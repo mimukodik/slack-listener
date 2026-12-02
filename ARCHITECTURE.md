@@ -14,10 +14,10 @@ Four documents divide the work:
 ```text
   real world: Slack (WebSocket, Web API), the session (stdio), the disk, the clock
         │                                   ┆ the simulator swaps this layer:
-        ▼                                   ┆ fake Slack, fake session and disk under
-  Effect services                           ┆ fetch, WebSocket and stdio; a virtual
-  Clock · Random · Scheduler · HttpClient   ┆ clock and a seeded scheduler
-  Socket · Stdio · FileSystem
+        ▼                                   ┆ a fake Slack under fetch and WebSocket,
+  Effect services                           ┆ a fake session as Stdio, a fake disk
+  Clock · Random · Scheduler · HttpClient   ┆ as FileSystem, a virtual clock and a
+  Socket · Stdio · FileSystem               ┆ seeded scheduler
         │
         ▼
   shell (src/shell.ts)
@@ -29,7 +29,15 @@ Four documents divide the work:
   core (src/core.ts)   step(state, event, now) → { state, effects }   pure, no I/O
 ```
 
-The core decides and the shell acts. The shell runs a step's effects in the order the core lists them. Some effects start work that runs on its own fiber, such as connecting or delivering. Outcomes the core decides on come back to it as events: a delivery succeeded or failed, a reaction call finished, a catch-up's history arrived (all its pages as one event), a timer fired. Effects that need no decision afterwards end in the shell, with no event back: acknowledging an envelope, saving the state, writing a log line. The shell also settles a few inputs itself, without the core: it logs and drops a frame it cannot decode, silently drops a frame of a kind the listener does not use, and answers Slack's disconnect frame by closing the connection, which then reaches the core as a `closed` event. The simulator replaces what lies under the services and keeps the program above them.
+The core decides and the shell acts. The shell runs a step's effects in the order the core lists them. Some effects start work that runs on its own fiber, such as connecting or delivering. Outcomes the core decides on come back to it as events: a delivery succeeded or failed, a reaction call finished, a catch-up's history arrived (all its pages as one event), a timer fired. Effects that need no decision afterwards end in the shell, with no event back: acknowledging an envelope, saving the state, writing a log line. The shell also settles a few frames itself, without the core:
+
+- a frame that is not JSON, or whose head does not decode, is logged and dropped;
+- a frame with no envelope id that is neither `hello` nor `disconnect` is dropped with no log line;
+- Slack's disconnect frame is answered by closing the connection, which then reaches the core as a `closed` event.
+
+Every remaining frame, one with an envelope id, goes to the core as an `envelope` event. It carries no message when the frame is not a message event or its event does not decode, and on the current open connection the core answers that with an acknowledgement only. When the optional `recordFile` is set, the shell appends each raw frame to it before decoding, the dropped ones included.
+
+The simulator replaces what lies under the services and keeps the program above them.
 
 ## The layers
 
@@ -91,7 +99,7 @@ Principles: `world-through-services`, `effect-does-the-waiting`, `failure-is-typ
 
 ### 5. One program, two worlds
 
-[src/program.ts](src/program.ts) holds `runListener`, the composition that production and both simulators run. The process boundary is [src/main.ts](src/main.ts) together with [src/config.ts](src/config.ts). They read the arguments, the configuration, the tokens and the lock file directly, and then `main.ts` provides the Bun layers. The simulators provide their own layers under the same `runListener`. Process start-up and the `--check` and `--demo` modes stay outside the simulated program.
+[src/program.ts](src/program.ts) holds `runListener`, the composition that production and both simulators run. The process boundary is [src/main.ts](src/main.ts) together with [src/config.ts](src/config.ts). `main.ts` provides the Bun layers around its whole entry program when it starts it, and the log already needs one of them, Stdio. Inside those layers, the listening path reads the arguments, the configuration and the tokens directly, takes the lock file, and then calls `runListener`. The simulators provide their own layers under the same `runListener`. Process start-up and the `--check` and `--demo` modes stay outside the simulated program.
 
 Principle: `simulator-runs-the-program`.
 
@@ -107,7 +115,7 @@ Principle: `simulator-runs-the-program`.
 - **The tripwire:** [src/sim/host.ts](src/sim/host.ts) is the simulator's only contact with the real host. During a simulated run, its tripwire throws on `setTimeout`, `setInterval` and `setImmediate`.
 - **The fake world:** [src/sim/world.ts](src/sim/world.ts) replaces `fetch`, the WebSocket constructor, stdio and the disk. Effect's own HTTP client stays in place above the fake `fetch`. The fake covers Slack, the session and the disk, and it injects duplicates, reordering, disconnects, crashes and malformed input.
 - **Keeping the fake honest:** recordings of real Slack keep the fake honest. There are two so far, a channel join and a thread reply ([src/sim/conformance](src/sim/conformance)). A surprise from Slack becomes a recorded fixture first and a change to the fake second.
-- **The checks:** safety checks are attached to the points where the fake world observes the program: each delivery to the session, and each reaction call that reaches the fake Slack. A reaction call the fake fails on purpose is recorded as an attempt and does not reach that check. Progress checks run when a run settles ([src/sim/checker.ts](src/sim/checker.ts), [src/sim/world.ts](src/sim/world.ts)). Two controls must fail, so we know the checks can fail: a simulator option that suppresses deliveries, and one that fabricates them.
+- **The checks:** safety checks are attached to points where the fake world observes the program, for example each delivery to the session, each reaction call, and each write to stderr and to the disk. A reaction call the fake fails on purpose is still checked for the own bot's authorization, and is then recorded as a failed attempt without reaching the remaining reaction checks, such as the order of the marks. Progress checks run when a run settles ([src/sim/checker.ts](src/sim/checker.ts), [src/sim/world.ts](src/sim/world.ts)). Two controls must fail, so we know the checks can fail: a simulator option that suppresses deliveries, and one that fabricates them.
 - **The exhaustive pass:** [src/sim/exhaustive.ts](src/sim/exhaustive.ts) runs every valid sequence of the fake world's actions up to a depth, as the real program. It runs with sampled faults switched off and a tape of all-zero choices, the simplest choice each time. The tape is long but finite; if a run outran it, the seeded generator would take over.
 - **Replaying a failure:** a failing run is reported with its seed. Rerunning with the same seed and the same options gives the same run.
 - **Outside the simulated program:** the drivers that start runs and report on them use real worker threads and wall-clock time.
@@ -197,7 +205,7 @@ Each step updates the status column of [PRINCIPLES.md](PRINCIPLES.md) as it land
 
 - **Function lengths:** `oxlint` with `max-lines-per-function` set to 0, which reports every function and its length.
 - **Casts:** `oxlint` with `typescript/consistent-type-assertions` set to `never`.
-- **Everything else:** line-by-line pattern matches over the non-test files. These are approximate. For example, the compound conditions are the lines that contain `if (` followed by `&&` or `||`, so a multi-line `if` counts only when its first line has one.
+- **Everything else:** line-by-line pattern matches over the non-test files. These are approximate. For example, the compound conditions are the lines that contain `if (` followed by `&&` or `||`, so a multi-line `if` counts only when its first line has one. A negation counts only when the `!` is on the same line as `if (`.
 
 ## What it does not show yet
 
