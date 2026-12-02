@@ -80,9 +80,9 @@ Seeded runs of the action contract on this runtime led to three bugs in Effect 4
 
 ### 7. Models for protocols that coordinate
 
-- **Where:** the listener's TLA+ models are in [spec/listener](spec/listener/README.md), which lists the rules they cover and the ones they leave out. The task hub's model is in [spec/tasks](spec/tasks/README.md). [src/hub/sim/replay.ts](src/hub/sim/replay.ts) replays the hub model's paths through the hub's real actions.
+- **Where:** the listener's TLA+ models are in [spec/listener](spec/listener/README.md), which lists the rules they cover and the ones they leave out. The task hub's model is in [spec/tasks](spec/tasks/README.md). An exporter picks representative paths from TLC's state graph of the hub model, and [src/hub/sim/replay.ts](src/hub/sim/replay.ts) replays them through the hub's real actions. A counterexample that cannot be replayed is reported as such, not run.
 - **Principle:** `guardrails-are-proven`.
-- **Checks:** TLC checks the listener's models locally, and each configuration with a planted bug must fail. CI replays the hub model's paths with `bun run sim:hub:replay`. The listener models' paths are not replayed through the code yet.
+- **Checks:** TLC checks the listener's models locally, and each configuration with a planted bug must fail. CI replays the hub's chosen paths with `bun run sim:hub:replay`. The listener has no such replay of exported paths yet; one counterexample from its models is replayed through the core as a fixed test ([src/core.spec.ts](src/core.spec.ts)).
 
 ### 8. One action contract, every surface
 
@@ -94,7 +94,7 @@ Seeded runs of the action contract on this runtime led to three bugs in Effect 4
 
 Reviewing this page against the code turned up three places where the code does not do what [RULES.md](RULES.md) says. This is not a full audit. Each one waits for the owner to decide whether the code or the rule changes.
 
-- **A log line shows an envelope id.** When an envelope's payload does not decode, the shell's log line names the envelope id (`onFrame` in [src/shell.ts](src/shell.ts)). The rules on malformed input say such a log line shows no value from the input. The one input value they allow is the `ts` of a message that R21 skips, so the envelope id is not covered.
+- **A log line shows an envelope id.** When an `events_api` envelope's payload does not decode, the shell's log line names the envelope id (`onFrame` in [src/shell.ts](src/shell.ts)). The rules on malformed input say such a log line shows no value from the input. The one input value they allow is the `ts` of a message that R21 skips, so the envelope id is not covered.
 - **A frame whose head decodes and that has no envelope id is dropped with no log line,** unless it is a `hello` or a `disconnect`. That includes an `events_api` frame that has none (`decodeFrame` and `onFrame` in [src/shell.ts](src/shell.ts)). R20 says a frame whose envelope id is not a string is logged and dropped.
 - **The lock file is written before the state file is read.** [src/main.ts](src/main.ts) takes the lock, and `runListener` reads the state file after it. R19 says a state file that does not decode stops the listener before it writes anything.
 
@@ -152,7 +152,7 @@ Each step updates the status column of [PRINCIPLES.md](PRINCIPLES.md) as it land
 
 ## What it does not show yet
 
-- **Tracing through Effect's spans:** the simulator already records a trace of scheduler choices, session output and log lines, and the same seed gives the same trace ([src/sim/sim.spec.ts](src/sim/sim.spec.ts)). What is missing is tracing in the program itself: no file under `src/` uses Effect's spans or a tracer.
+- **Tracing through Effect's spans:** the simulator already records a trace of scheduler choices, delivery metadata and log lines, and the same seed gives the same trace ([src/sim/sim.spec.ts](src/sim/sim.spec.ts)). What is missing is tracing in the program itself: no file under `src/` uses Effect's spans or a tracer.
 - **The remaining faults:** fault settings, clock jumps, deadlines and crashes at every point.
 - **Two simulator blind spots,** found by the swarm experiment: [two bugs no run reached](history/arch-poc/swarm/README.md#two-bugs-no-run-reached).
 - **The hub as its own process,** coordinating with the listener.
