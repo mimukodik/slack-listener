@@ -70,11 +70,11 @@ type ErrorClass = ErrorSchema & { readonly identifier: string };
 function narrowed<const Errors extends ReadonlyArray<ErrorClass>>(
   errors: Errors,
 ) {
-  const tags = new Set(errors.map((error) => error.identifier));
+  const checks = errors.map((schema) => Schema.is(schema));
   const declared = (
     error: Refusal | RequestKeyReused,
   ): error is (Refusal | RequestKeyReused) & Errors[number]["Type"] =>
-    tags.has(error._tag);
+    checks.some((is) => is(error));
   return <A>(
     effect: Effect.Effect<A, Refusal | RequestKeyReused>,
   ): Effect.Effect<A, Errors[number]["Type"]> =>

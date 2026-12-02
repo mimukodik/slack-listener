@@ -402,11 +402,7 @@
       }
     },
     {
-      "files": [
-        "src/sim/conformance/import.ts",
-        "src/sim/conformance/fixture.ts",
-        "src/hub/sim/replay.ts"
-      ],
+      "files": ["src/sim/conformance/import.ts", "src/hub/sim/replay.ts"],
       "rules": {
         "typescript/consistent-type-assertions": "off"
       }

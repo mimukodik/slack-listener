@@ -1,15 +1,6 @@
 // Small checks that tell the type checker what the code has proven, so no
 // type assertion is needed. Each one tests the value it narrows.
 
-// Whether key names a property of object, for a key that came from the
-// object's own entries.
-export function isKeyOf<T extends object>(
-  object: T,
-  key: string,
-): key is Extract<keyof T, string> {
-  return Object.hasOwn(object, key);
-}
-
 // Whether value is an object with string keys: not null, not an array.
 export function isKeyedObject(
   value: unknown,
@@ -36,4 +27,11 @@ export function errorTag(error: unknown): unknown {
   if (typeof error !== "object" || error === null || !("_tag" in error))
     return undefined;
   return error._tag;
+}
+
+// The number at key of object, for a record a worker or a file handed over.
+export function numberAt(object: Record<string, unknown>, key: string): number {
+  const value = object[key];
+  if (typeof value !== "number") throw new Error(`${key} is not a number`);
+  return value;
 }
