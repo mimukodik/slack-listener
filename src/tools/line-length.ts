@@ -9,7 +9,12 @@ export interface LongLine {
   length: number;
 }
 
-/** The lines of `text` longer than `max` columns, counting characters, not bytes. */
+/** A line's width in display columns: a wide character counts two, and so does a tab. */
+export function columns(line: string): number {
+  return Bun.stringWidth(line.replaceAll("\t", "  "));
+}
+
+/** The lines of `text` wider than `max` display columns. */
 export function longLines(
   text: string,
   max: number = lineLengthMax,
@@ -17,7 +22,7 @@ export function longLines(
   const found: LongLine[] = [];
   const lines = text.split("\n");
   for (let index = 0; index < lines.length; index += 1) {
-    const length = Array.from((lines[index] ?? "").replace(/\r$/, "")).length;
+    const length = columns((lines[index] ?? "").replace(/\r$/, ""));
     if (length > max) {
       found.push({ line: index + 1, length });
     }
@@ -29,6 +34,7 @@ async function main(): Promise<number> {
   let offences = 0;
   for await (const file of new Bun.Glob("src/**/*.ts").scan({
     cwd: process.cwd(),
+    dot: true,
   })) {
     for (const { line, length } of longLines(await Bun.file(file).text())) {
       console.log(

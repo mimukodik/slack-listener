@@ -13,7 +13,21 @@ describe("longLines", () => {
     ]);
   });
 
-  it("counts characters, not bytes", () => {
+  it("counts display columns, not bytes", () => {
     expect(longLines("é".repeat(100))).toEqual([]);
+  });
+
+  it("counts a wide character as two columns", () => {
+    expect(longLines("漢".repeat(50))).toEqual([]);
+    expect(longLines(`// ${"漢".repeat(49)}`)).toEqual([
+      { line: 1, length: 101 },
+    ]);
+  });
+
+  it("counts a tab as two columns", () => {
+    expect(longLines(`\t${"x".repeat(98)}`)).toEqual([]);
+    expect(longLines(`\t${"x".repeat(99)}`)).toEqual([
+      { line: 1, length: 101 },
+    ]);
   });
 });
