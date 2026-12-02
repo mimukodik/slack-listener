@@ -16,7 +16,7 @@
     "start": "bun src/main.ts",
     "fmt": "bun fmt --no-script",
     "fmt:check": "bun fmt --no-script --check",
-    "lint": "bun run fmt:check && bun scripts/line-length.ts && effect-tsgo --tsrs-lint oxlint --type-aware --type-check --tsconfig tsconfig.json --format=unix --deny-warnings src",
+    "lint": "bun run fmt:check && bun src/tools/line-length.ts && effect-tsgo --tsrs-lint oxlint --type-aware --type-check --tsconfig tsconfig.json --format=unix --deny-warnings src",
     "test": "bun test",
     "sim": "bun src/sim/run.ts",
     "exhaustive": "bun src/sim/exhaustive.ts",

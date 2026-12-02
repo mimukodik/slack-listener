@@ -17,7 +17,7 @@ export function longLines(
   const found: LongLine[] = [];
   const lines = text.split("\n");
   for (let index = 0; index < lines.length; index += 1) {
-    const length = [...(lines[index] ?? "").replace(/\r$/, "")].length;
+    const length = Array.from((lines[index] ?? "").replace(/\r$/, "")).length;
     if (length > max) {
       found.push({ line: index + 1, length });
     }
