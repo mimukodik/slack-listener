@@ -13,7 +13,7 @@ import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import { Clock, Context, Effect, Layer, Result, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
-import { isKeyedObject } from "../guard.ts";
+import { canonical } from "./canonical.ts";
 import {
   type Command,
   decide,
@@ -134,17 +134,6 @@ const decodeEventRows = Schema.decodeUnknownEffect(Schema.Array(EventRow));
 const decodeBodyRows = Schema.decodeUnknownEffect(Schema.Array(BodyRow));
 const decodeRequestRows = Schema.decodeUnknownEffect(Schema.Array(RequestRow));
 const decodeNextRows = Schema.decodeUnknownEffect(Schema.Array(NextRow));
-
-// The same JSON for the same value, whatever order its keys came in.
-export function canonical(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-  if (isKeyedObject(value))
-    return `{${Object.keys(value)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`)
-      .join(",")}}`;
-  return JSON.stringify(value);
-}
 
 const taskRows = (rows: ReadonlyArray<unknown>) =>
   decodeBodyRows(rows).pipe(
