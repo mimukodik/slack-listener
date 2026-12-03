@@ -13,6 +13,7 @@
 import type { Observation } from "../../action/harness.ts";
 import type { MemoRow, Snapshot } from "../store.ts";
 import type { Event, Task } from "../task.ts";
+import { sortedJson } from "./sorted-json.ts";
 
 // The model's values, by name.
 export type ModelPrincipal = "p1" | "p2";
@@ -262,17 +263,7 @@ export function compactOf(alpha: Alpha): CompactAlpha {
 
 // The same α as one string, keys sorted: two αs are equal when these are.
 export function alphaKey(alpha: Alpha): string {
-  const sorted = (value: unknown): unknown => {
-    if (Array.isArray(value)) return value.map(sorted);
-    if (typeof value === "object" && value !== null)
-      return Object.fromEntries(
-        Object.entries(value)
-          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-          .map(([key, inner]) => [key, sorted(inner)]),
-      );
-    return value;
-  };
-  return JSON.stringify(sorted(alpha));
+  return sortedJson(alpha);
 }
 
 // The hub call a model input makes, under a principal and a key.

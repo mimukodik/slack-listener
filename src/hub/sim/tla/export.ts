@@ -23,6 +23,7 @@ import { createReadStream, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 import { type Alpha, type AlphaMemo, compactOf } from "../alpha.ts";
+import { sortedJson } from "../sorted-json.ts";
 import { parseState, parseValue, type Value } from "./tla-value.ts";
 
 type Rec = { readonly [key: string]: Value };
@@ -96,17 +97,7 @@ function rawAlpha(state: Record<string, Value>): Alpha {
   };
 }
 
-const sortKeys = (value: unknown): unknown => {
-  if (Array.isArray(value)) return value.map(sortKeys);
-  if (typeof value === "object" && value !== null)
-    return Object.fromEntries(
-      Object.entries(value)
-        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-        .map(([key, inner]) => [key, sortKeys(inner)]),
-    );
-  return value;
-};
-const canon = (value: unknown): string => JSON.stringify(sortKeys(value));
+const canon = sortedJson;
 
 function infoOf(state: Record<string, Value>): Info {
   const pend = state["pend"];
