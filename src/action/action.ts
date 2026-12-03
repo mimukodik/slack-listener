@@ -173,8 +173,12 @@ export function defineAction<
     `${definition.name}: an error tag is declared twice`,
   );
   assert(
-    !tags.includes("Unauthenticated") && !tags.includes("NotAllowed"),
-    `${definition.name}: declares a refusal every action already has`,
+    !tags.includes("Unauthenticated"),
+    `${definition.name}: declares Unauthenticated, which every action already has`,
+  );
+  assert(
+    !tags.includes("NotAllowed"),
+    `${definition.name}: declares NotAllowed, which every action already has`,
   );
   return {
     ...definition,
