@@ -1,10 +1,10 @@
 <h1 align="center">slack-listener</h1>
 
 <p align="center">
-  <a href="RULES.md">Rules</a> · <a href="PRINCIPLES.md">Principles</a> · <a href="docs/en/specification.md">Specification</a> · <a href="docs/en/slack-app.md">Slack app</a> · <a href="DECISIONS.md">Decisions</a> · <a href="README.hu.md">Magyarul</a>
+  <a href="ARCHITECTURE.md">Architecture</a> · <a href="RULES.md">Rules</a> · <a href="PRINCIPLES.md">Principles</a> · <a href="docs/en/specification.md">Specification</a> · <a href="docs/en/slack-app.md">Slack app</a> · <a href="DECISIONS.md">Decisions</a> · <a href="README.hu.md">Magyarul</a>
 </p>
 
-**New here?** [What we tried while building this listener, what held up, and what is still open.](experiments/README.md)
+**New here?** [How this listener is built, layer by layer, and how to build another service the same way.](ARCHITECTURE.md) [What we tried along the way, and what held up.](experiments/README.md)
 
 A Claude Code channel server that wakes a session when someone posts in a Slack channel, so no session has to poll. Each new message from an allowed sender arrives in the session that started the listener, quoted as data, with its author, `ts` and `thread_ts`.
 

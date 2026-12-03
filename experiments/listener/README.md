@@ -23,6 +23,8 @@ What gets compared is what the outside world sees: deliveries to the session, ac
 
 ## Where it stands (2026-11-24)
 
+**Shelved on 2026-11-25,** before the common acceptance gate was built, while the work returns to [the architecture](../../ARCHITECTURE.md). The ports stay as their builders left them, and the open design questions below stay open.
+
 **Nothing is scored yet.** Both new ports were built by agents (Codex CLI 0.172.0, the same model and settings for both), dispatched together from `f522128`. The launch prompts and their SHA-256 digests are in the [dispatch record](runs/construction/dispatch.json). Both first launches failed inside a nested macOS sandbox and resumed in a different one. A construction ledger records every attempt, including the failed ones.
 
 | Arm                 | State                  | What its own checks show                                                                                                                                                                                                                                | Not yet shown                                                                        |

@@ -1,10 +1,10 @@
 <h1 align="center">slack-listener</h1>
 
 <p align="center">
-  <a href="RULES.md">Szabályok</a> · <a href="PRINCIPLES.md">Elvek</a> · <a href="docs/hu/specifikacio.md">Specifikáció</a> · <a href="docs/hu/slack-app.md">Slack-app</a> · <a href="DECISIONS.md">Döntések</a> · <a href="README.md">English</a>
+  <a href="ARCHITECTURE.md">Architektúra (angolul)</a> · <a href="RULES.md">Szabályok</a> · <a href="PRINCIPLES.md">Elvek</a> · <a href="docs/hu/specifikacio.md">Specifikáció</a> · <a href="docs/hu/slack-app.md">Slack-app</a> · <a href="DECISIONS.md">Döntések</a> · <a href="README.md">English</a>
 </p>
 
-**Először jársz itt?** [Mit próbáltunk ki a figyelő építése közben, mi vált be, és mi nyitott még (angolul).](experiments/README.md)
+**Először jársz itt?** [Hogyan épül fel a figyelő rétegenként, és hogyan építhető így egy másik szolgáltatás (angolul).](ARCHITECTURE.md) [Mit próbáltunk ki közben, és mi vált be (angolul).](experiments/README.md)
 
 Claude Code channel-szerver, amely felébreszt egy munkamenetet, amikor valaki ír egy Slack-csatornába, így egyetlen munkamenetnek sem kell időzítve olvasnia. Egy engedélyezett küldő minden új üzenete abba a munkamenetbe érkezik, amelyik a figyelőt elindította, idézett adatként, a szerzőjével, a `ts`-sel és a `thread_ts`-sel.
 

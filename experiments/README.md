@@ -27,6 +27,8 @@ Every check above was shown to fail at least once: on a **planted bug**, a delib
 
 ## What is still open
 
+**Shelved on 2026-11-25.** The work returned to [the architecture](../ARCHITECTURE.md), which this listener now serves as the reference implementation of. The comparison below stays as it was left.
+
 **Which language makes the next correct change cheapest for an agent?** The listener works in TypeScript on [Effect](https://effect.website/). Agents are building the same listener in Rust and in Zig. Once all three pass one common acceptance gate, fresh agents get the same unseen maintenance tasks, and we measure time per accepted change and correctness. Nothing has been scored yet. [The comparison, its status and its open design questions](listener/README.md).
 
 **Experiments planned before the pause:**
