@@ -443,6 +443,453 @@ export function replaceTimer(
   ).pipe(Effect.asVoid);
 }
 
+// What the shell's functions share: the handles made at the top of runShell
+// and its two mutable cells, state and live. A function reads state and live
+// from here at the moment it needs them, never earlier.
+interface Shell {
+  readonly config: ListenerConfig;
+  readonly api: SlackApi;
+  readonly sink: ChannelServer;
+  readonly log: Log;
+  readonly fs: FileSystem.FileSystem;
+  readonly events: Queue.Queue<CoreEvent>;
+  readonly timers: FiberMap.FiberMap<TimerName, void, never>;
+  readonly connection: FiberHandle.FiberHandle<void, never>;
+  readonly tasks: FiberSet.FiberSet<void, never>;
+  readonly enrichment: Enrichment;
+  // done calls waiting for the core's answer, by message ts (R18).
+  readonly waiting: Map<string, Deferred.Deferred<boolean>[]>;
+  readonly freshBackoff: FreshBackoff;
+  readonly backoffs: Record<Backoff, BackoffStep>;
+  state: State;
+  live: Live | null;
+}
+
+// R8: each run of tries steps its own copy of the backoff schedule, in
+// the order the core decided the waits; a reset starts a fresh copy.
+// The wait counts from the step that decided it, as a set_timer does.
+function makeFreshBackoff(config: ListenerConfig) {
+  return Schedule.toStep(backoffSchedule(config.core.maxBackoffMs));
+}
+type FreshBackoff = ReturnType<typeof makeFreshBackoff>;
+type BackoffStep = Effect.Success<FreshBackoff>;
+
+function dispatch(sh: Shell, event: CoreEvent): Effect.Effect<void> {
+  return Queue.offer(sh.events, event).pipe(Effect.asVoid);
+}
+
+function record(sh: Shell, data: string): Effect.Effect<void> {
+  const { config, fs, log } = sh;
+  return config.recordFile === null
+    ? Effect.void
+    : fs
+        .writeFileString(config.recordFile, `${data}\n`, {
+          flag: "a",
+          mode: 0o600,
+        })
+        .pipe(
+          Effect.catch((error) => log(`record write failed: ${error.message}`)),
+        );
+}
+
+// One frame from Slack. Says whether Slack asked to reconnect.
+function onFrame(
+  sh: Shell,
+  generation: number,
+  data: string,
+): Effect.Effect<"reconnect" | "continue"> {
+  return Effect.gen(function* () {
+    yield* record(sh, data);
+    const frame = decodeFrame(data);
+    switch (frame.kind) {
+      case "undecoded":
+        yield* sh.log(`slack sent a frame that ${frame.why}`);
+        return "continue";
+      case "hello":
+        yield* dispatch(sh, { type: "hello", generation });
+        return "continue";
+      case "disconnect":
+        yield* sh.log(`slack asked to reconnect: ${frame.reason}`);
+        return "reconnect";
+      case "other":
+        return "continue";
+      case "envelope":
+        if (frame.undecoded !== null)
+          yield* sh.log(
+            `slack sent envelope ${frame.envelopeId} that ${frame.undecoded}; ` +
+              `acknowledged, not delivered`,
+          );
+        yield* dispatch(sh, {
+          type: "envelope",
+          generation,
+          envelopeId: frame.envelopeId,
+          message: frame.message,
+        });
+        return "continue";
+    }
+  });
+}
+
+// The connection is over: no ack may wait on it.
+function endLive(
+  sh: Shell,
+  ended: Deferred.Deferred<void>,
+): Effect.Effect<void> {
+  return Effect.sync(() => {
+    if (sh.live?.ended === ended) sh.live = null;
+  }).pipe(Effect.andThen(Deferred.succeed(ended, undefined)));
+}
+
+// Reads one open socket until it closes or Slack asks to reconnect.
+function listen(
+  sh: Shell,
+  socket: Socket.Socket,
+  generation: number,
+): Effect.Effect<string, Socket.SocketError, Scope.Scope> {
+  return Effect.gen(function* () {
+    const reader = yield* socket.reader;
+    const writer = yield* socket.writer;
+    const ended = yield* Deferred.make<void>();
+    sh.live = { generation, writer, ended };
+    yield* Effect.addFinalizer(() => endLive(sh, ended));
+    yield* dispatch(sh, { type: "connected", generation });
+    for (;;) {
+      const frames = yield* reader.pull;
+      for (const frame of frames) {
+        const outcome = yield* onFrame(sh, generation, frameText(frame));
+        if (outcome === "reconnect")
+          return "socket closed (slack asked to reconnect)";
+      }
+    }
+  });
+}
+
+function connectTo(
+  sh: Shell,
+  generation: number,
+): Effect.Effect<void, never, Socket.WebSocketConstructor> {
+  return Effect.gen(function* () {
+    const opened = yield* Effect.result(sh.api.openConnection());
+    if (opened._tag === "Failure")
+      return yield* dispatch(sh, {
+        type: "connect_failed",
+        generation,
+        reason: `${opened.failure.method}: ${opened.failure.reason}`,
+      });
+    if (generation !== sh.state.generation) return;
+    const socket = yield* Socket.makeWebSocket(opened.success);
+    const reason = yield* Effect.scoped(listen(sh, socket, generation)).pipe(
+      Effect.catch((error) =>
+        error.reason._tag === "SocketCloseError"
+          ? Effect.succeed(socketEndReason(error))
+          : sh
+              .log("slack socket error")
+              .pipe(Effect.as(socketEndReason(error))),
+      ),
+    );
+    yield* dispatch(sh, { type: "closed", generation, reason });
+  });
+}
+
+function fetchInto(
+  sh: Shell,
+  catchUpId: number,
+  program: Effect.Effect<CatchUpPage, { reason: string; method: string }>,
+  toEvent: (page: CatchUpPage) => CoreEvent,
+): Effect.Effect<void> {
+  return FiberSet.run(
+    sh.tasks,
+    program.pipe(
+      Effect.match({
+        onFailure: (error) => ({
+          event: {
+            type: "fetch_failed",
+            catchUpId,
+            reason: `${error.method}: ${error.reason}`,
+          } satisfies CoreEvent,
+          skipped: [],
+        }),
+        onSuccess: (page) => ({
+          event: toEvent(page),
+          skipped: page.skipped,
+        }),
+      }),
+      // R21: a message the page held that does not decode is logged
+      // and left out; the rest of the read goes on to the core.
+      Effect.flatMap(({ event, skipped }) =>
+        skipped.length === 0
+          ? dispatch(sh, event)
+          : Effect.forEach(skipped, (line) =>
+              sh.log(`catch-up skipped ${line}`),
+            ).pipe(Effect.andThen(dispatch(sh, event))),
+      ),
+    ),
+  ).pipe(Effect.asVoid);
+}
+
+function deliver(sh: Shell, delivery: Delivery): Effect.Effect<void> {
+  const { enrichment, config, sink, log } = sh;
+  return Effect.all({
+    userName: enrichment.name(delivery.user),
+    parent: enrichment.parent(delivery),
+    permalink: enrichment.permalink(delivery),
+  }).pipe(
+    Effect.flatMap(({ userName, parent, permalink }) => {
+      const rendered = renderDelivery(delivery, {
+        userName,
+        channelName: config.channelName,
+        parent,
+        permalink,
+      });
+      return sink.notify(rendered.content, rendered.meta);
+    }),
+    Effect.match({
+      onFailure: (error): CoreEvent => ({
+        type: "deliver_failed",
+        key: delivery.key,
+        reason: error.reason,
+      }),
+      onSuccess: (): CoreEvent => ({
+        type: "delivered",
+        key: delivery.key,
+      }),
+    }),
+    Effect.tap((event) =>
+      event.type === "delivered"
+        ? log(`delivered ${delivery.kind} ${delivery.ts} from ${delivery.user}`)
+        : Effect.void,
+    ),
+    Effect.flatMap((event) => dispatch(sh, event)),
+  );
+}
+
+// R18: one reaction call, retried on reactionRetry. Slack's answers
+// that the reaction is already as asked, or that the message is gone,
+// count as done. It runs beside the deliveries, so a failing call never
+// holds one up.
+function react(sh: Shell, reaction: Reaction): Effect.Effect<void> {
+  const { config, api } = sh;
+  const name =
+    reaction.mark === "seen" ? config.reaction : config.handledReaction;
+  const call =
+    reaction.action === "add"
+      ? api.addReaction(config.core.channel, reaction.ts, name)
+      : api.removeReaction(config.core.channel, reaction.ts, name);
+  return call.pipe(
+    Effect.catch((error) =>
+      reactionDone.has(error.reason) ? Effect.void : Effect.fail(error),
+    ),
+    Effect.retry(reactionRetry),
+    Effect.as<ReactionOutcome>("ok"),
+    Effect.catch((error) =>
+      sh
+        .log(
+          `reaction ${reaction.action} ${reaction.mark} on ${reaction.ts} given up: ` +
+            `${error.reason}`,
+        )
+        .pipe(Effect.as<ReactionOutcome>("given_up")),
+    ),
+    Effect.flatMap((outcome) =>
+      dispatch(sh, { type: "reaction_done", reaction, outcome }),
+    ),
+  );
+}
+
+// A timer is a sleeping fiber; setting one of the same name replaces it.
+function setTimer(
+  sh: Shell,
+  name: TimerName,
+  atMs: number,
+): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    yield* replaceTimer(
+      sh.timers,
+      name,
+      atMs - now,
+      dispatch(sh, { type: "timer", name }),
+    );
+  });
+}
+
+function backOff(
+  sh: Shell,
+  backoff: Backoff,
+  timer: TimerName,
+  decidedAtMs: number,
+): Effect.Effect<void> {
+  return sh.backoffs[backoff](decidedAtMs, undefined).pipe(
+    // The schedule never ends, so a Done here is a defect.
+    Effect.orDie,
+    Effect.flatMap(([, delay]) =>
+      setTimer(sh, timer, decidedAtMs + Duration.toMillis(delay)),
+    ),
+  );
+}
+
+function resetBackoff(sh: Shell, backoff: Backoff): Effect.Effect<void> {
+  return sh.freshBackoff.pipe(
+    Effect.map((fresh) => {
+      sh.backoffs[backoff] = fresh;
+    }),
+  );
+}
+
+function ack(sh: Shell, generation: number, envelopeId: string) {
+  return Effect.suspend(() => {
+    const current = sh.live;
+    if (current === null || current.generation !== generation)
+      return Effect.void;
+    return Effect.raceFirst(
+      current.writer
+        .write(JSON.stringify({ envelope_id: envelopeId }))
+        .pipe(Effect.ignore),
+      Deferred.await(current.ended),
+    );
+  });
+}
+
+function fetchHistory(
+  sh: Shell,
+  effect: Extract<CoreEffect, { type: "fetch_history" }>,
+): Effect.Effect<void> {
+  return fetchInto(
+    sh,
+    effect.catchUpId,
+    sh.api.history(sh.config.core.channel, msToTs(effect.oldestMs)),
+    ({ messages, threads }) => ({
+      type: "history_loaded",
+      catchUpId: effect.catchUpId,
+      messages,
+      threads,
+    }),
+  );
+}
+
+function fetchReplies(
+  sh: Shell,
+  effect: Extract<CoreEffect, { type: "fetch_replies" }>,
+): Effect.Effect<void> {
+  return fetchInto(
+    sh,
+    effect.catchUpId,
+    sh.api.replies(
+      sh.config.core.channel,
+      effect.threadTs,
+      msToTs(effect.oldestMs),
+    ),
+    // A reply heads no thread, so a skipped one gives none.
+    ({ messages }) => ({
+      type: "replies_loaded",
+      catchUpId: effect.catchUpId,
+      threadTs: effect.threadTs,
+      messages,
+    }),
+  );
+}
+
+function run(
+  sh: Shell,
+  effect: CoreEffect,
+  now: number,
+): Effect.Effect<void, ShellStopped, Socket.WebSocketConstructor> {
+  switch (effect.type) {
+    case "save":
+      return writeSaved(sh.fs, sh.config.stateFile, effect.saved);
+    case "set_timer":
+      return setTimer(sh, effect.name, effect.atMs);
+    case "back_off":
+      return backOff(sh, effect.backoff, effect.timer, now);
+    case "reset_backoff":
+      return resetBackoff(sh, effect.backoff);
+    case "log":
+      return sh.log(effect.message);
+    case "ack":
+      return ack(sh, effect.generation, effect.envelopeId);
+    case "connect":
+      return FiberHandle.run(
+        sh.connection,
+        connectTo(sh, effect.generation),
+      ).pipe(Effect.asVoid);
+    case "fetch_history":
+      return fetchHistory(sh, effect);
+    case "fetch_replies":
+      return fetchReplies(sh, effect);
+    case "mark_answer": {
+      const answers = sh.waiting.get(effect.ts) ?? [];
+      sh.waiting.delete(effect.ts);
+      return Effect.forEach(answers, (answer) =>
+        Deferred.succeed(answer, effect.taken),
+      ).pipe(Effect.asVoid);
+    }
+    case "react":
+      return FiberSet.run(sh.tasks, react(sh, effect.reaction)).pipe(
+        Effect.asVoid,
+      );
+    case "deliver":
+      return Effect.sync(() =>
+        sh.enrichment.rememberParent(effect.delivery),
+      ).pipe(
+        Effect.andThen(FiberSet.run(sh.tasks, deliver(sh, effect.delivery))),
+        Effect.asVoid,
+      );
+  }
+}
+
+// One event through the core, then its effects in order.
+function stepOnce(sh: Shell) {
+  return Effect.gen(function* () {
+    const event = yield* Queue.take(sh.events);
+    const now = yield* Clock.currentTimeMillis;
+    const result = yield* Effect.try({
+      try: () => step(sh.state, event, now),
+      catch: (error) =>
+        new ShellStopped({ reason: `core stopped: ${message(error)}` }),
+    });
+    sh.state = result.state;
+    for (const effect of result.effects) yield* run(sh, effect, now);
+  });
+}
+
+// A fiber that died stops the listener loudly, as an unhandled
+// rejection did before; replacing a timer or a connection is no death.
+function crashed(sh: Shell): Effect.Effect<never, ShellStopped> {
+  return Effect.raceFirst(
+    FiberSet.join(sh.tasks),
+    Effect.raceFirst(FiberHandle.join(sh.connection), FiberMap.join(sh.timers)),
+  ).pipe(
+    Effect.andThen(Effect.never),
+    Effect.catchCause((cause) =>
+      Effect.fail(
+        new ShellStopped({
+          reason: `a fiber of the shell stopped: ${message(Cause.squash(cause))}`,
+        }),
+      ),
+    ),
+  );
+}
+
+// R18: each message the session marks done becomes an event, after the
+// saved state, and its call is answered by the core's mark_answer. The
+// loop only moves marks between queues, so it runs outside the task
+// set, whose join must end when a task fails.
+function forwardMarks(sh: Shell) {
+  return Effect.forever(
+    Queue.take(sh.sink.marks).pipe(
+      Effect.flatMap((mark) =>
+        Effect.sync(() =>
+          sh.waiting.set(mark.ts, [
+            ...(sh.waiting.get(mark.ts) ?? []),
+            mark.answer,
+          ]),
+        ).pipe(
+          Effect.andThen(dispatch(sh, { type: "marked_done", ts: mark.ts })),
+        ),
+      ),
+    ),
+  );
+}
+
 // Runs the listener until the session closes stdin. Fails with ShellStopped
 // when it must stop; closing its scope ends every fiber and the socket.
 export function runShell(
@@ -460,396 +907,38 @@ export function runShell(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const events = yield* Queue.unbounded<CoreEvent>();
-      const timers = yield* FiberMap.make<TimerName>();
-      const connection = yield* FiberHandle.make();
-      const tasks = yield* FiberSet.make();
+      const timers = yield* FiberMap.make<TimerName, void, never>();
+      const connection = yield* FiberHandle.make<void, never>();
+      const tasks = yield* FiberSet.make<void, never>();
       const enrichment = new Enrichment(config, api);
-      let state: State = initialState(config.core);
-      // done calls waiting for the core's answer, by message ts (R18).
-      const waiting = new Map<string, Deferred.Deferred<boolean>[]>();
-      let live: Live | null = null;
-
-      const dispatch = (event: CoreEvent): Effect.Effect<void> =>
-        Queue.offer(events, event).pipe(Effect.asVoid);
-
-      const record = (data: string): Effect.Effect<void> =>
-        config.recordFile === null
-          ? Effect.void
-          : fs
-              .writeFileString(config.recordFile, `${data}\n`, {
-                flag: "a",
-                mode: 0o600,
-              })
-              .pipe(
-                Effect.catch((error) =>
-                  log(`record write failed: ${error.message}`),
-                ),
-              );
-
-      // One frame from Slack. Says whether Slack asked to reconnect.
-      const onFrame = (
-        generation: number,
-        data: string,
-      ): Effect.Effect<"reconnect" | "continue"> =>
-        Effect.gen(function* () {
-          yield* record(data);
-          const frame = decodeFrame(data);
-          switch (frame.kind) {
-            case "undecoded":
-              yield* log(`slack sent a frame that ${frame.why}`);
-              return "continue";
-            case "hello":
-              yield* dispatch({ type: "hello", generation });
-              return "continue";
-            case "disconnect":
-              yield* log(`slack asked to reconnect: ${frame.reason}`);
-              return "reconnect";
-            case "other":
-              return "continue";
-            case "envelope":
-              if (frame.undecoded !== null)
-                yield* log(
-                  `slack sent envelope ${frame.envelopeId} that ${frame.undecoded}; ` +
-                    `acknowledged, not delivered`,
-                );
-              yield* dispatch({
-                type: "envelope",
-                generation,
-                envelopeId: frame.envelopeId,
-                message: frame.message,
-              });
-              return "continue";
-          }
-        });
-
-      // The connection is over: no ack may wait on it.
-      const endLive = (ended: Deferred.Deferred<void>): Effect.Effect<void> =>
-        Effect.sync(() => {
-          if (live?.ended === ended) live = null;
-        }).pipe(Effect.andThen(Deferred.succeed(ended, undefined)));
-
-      // Reads one open socket until it closes or Slack asks to reconnect.
-      const listen = (
-        socket: Socket.Socket,
-        generation: number,
-      ): Effect.Effect<string, Socket.SocketError, Scope.Scope> =>
-        Effect.gen(function* () {
-          const reader = yield* socket.reader;
-          const writer = yield* socket.writer;
-          const ended = yield* Deferred.make<void>();
-          live = { generation, writer, ended };
-          yield* Effect.addFinalizer(() => endLive(ended));
-          yield* dispatch({ type: "connected", generation });
-          for (;;) {
-            const frames = yield* reader.pull;
-            for (const frame of frames) {
-              const outcome = yield* onFrame(generation, frameText(frame));
-              if (outcome === "reconnect")
-                return "socket closed (slack asked to reconnect)";
-            }
-          }
-        });
-
-      const connectTo = (
-        generation: number,
-      ): Effect.Effect<void, never, Socket.WebSocketConstructor> =>
-        Effect.gen(function* () {
-          const opened = yield* Effect.result(api.openConnection());
-          if (opened._tag === "Failure")
-            return yield* dispatch({
-              type: "connect_failed",
-              generation,
-              reason: `${opened.failure.method}: ${opened.failure.reason}`,
-            });
-          if (generation !== state.generation) return;
-          const socket = yield* Socket.makeWebSocket(opened.success);
-          const reason = yield* Effect.scoped(listen(socket, generation)).pipe(
-            Effect.catch((error) =>
-              error.reason._tag === "SocketCloseError"
-                ? Effect.succeed(socketEndReason(error))
-                : log("slack socket error").pipe(
-                    Effect.as(socketEndReason(error)),
-                  ),
-            ),
-          );
-          yield* dispatch({ type: "closed", generation, reason });
-        });
-
-      const fetchInto = (
-        catchUpId: number,
-        program: Effect.Effect<CatchUpPage, { reason: string; method: string }>,
-        toEvent: (page: CatchUpPage) => CoreEvent,
-      ): Effect.Effect<void> =>
-        FiberSet.run(
-          tasks,
-          program.pipe(
-            Effect.match({
-              onFailure: (error) => ({
-                event: {
-                  type: "fetch_failed",
-                  catchUpId,
-                  reason: `${error.method}: ${error.reason}`,
-                } satisfies CoreEvent,
-                skipped: [],
-              }),
-              onSuccess: (page) => ({
-                event: toEvent(page),
-                skipped: page.skipped,
-              }),
-            }),
-            // R21: a message the page held that does not decode is logged
-            // and left out; the rest of the read goes on to the core.
-            Effect.flatMap(({ event, skipped }) =>
-              skipped.length === 0
-                ? dispatch(event)
-                : Effect.forEach(skipped, (line) =>
-                    log(`catch-up skipped ${line}`),
-                  ).pipe(Effect.andThen(dispatch(event))),
-            ),
-          ),
-        ).pipe(Effect.asVoid);
-
-      const deliver = (delivery: Delivery): Effect.Effect<void> =>
-        Effect.all({
-          userName: enrichment.name(delivery.user),
-          parent: enrichment.parent(delivery),
-          permalink: enrichment.permalink(delivery),
-        }).pipe(
-          Effect.flatMap(({ userName, parent, permalink }) => {
-            const rendered = renderDelivery(delivery, {
-              userName,
-              channelName: config.channelName,
-              parent,
-              permalink,
-            });
-            return sink.notify(rendered.content, rendered.meta);
-          }),
-          Effect.match({
-            onFailure: (error): CoreEvent => ({
-              type: "deliver_failed",
-              key: delivery.key,
-              reason: error.reason,
-            }),
-            onSuccess: (): CoreEvent => ({
-              type: "delivered",
-              key: delivery.key,
-            }),
-          }),
-          Effect.tap((event) =>
-            event.type === "delivered"
-              ? log(
-                  `delivered ${delivery.kind} ${delivery.ts} from ${delivery.user}`,
-                )
-              : Effect.void,
-          ),
-          Effect.flatMap(dispatch),
-        );
-
-      // R18: one reaction call, retried on reactionRetry. Slack's answers
-      // that the reaction is already as asked, or that the message is gone,
-      // count as done. It runs beside the deliveries, so a failing call never
-      // holds one up.
-      const react = (reaction: Reaction): Effect.Effect<void> => {
-        const name =
-          reaction.mark === "seen" ? config.reaction : config.handledReaction;
-        const call =
-          reaction.action === "add"
-            ? api.addReaction(config.core.channel, reaction.ts, name)
-            : api.removeReaction(config.core.channel, reaction.ts, name);
-        return call.pipe(
-          Effect.catch((error) =>
-            reactionDone.has(error.reason) ? Effect.void : Effect.fail(error),
-          ),
-          Effect.retry(reactionRetry),
-          Effect.as<ReactionOutcome>("ok"),
-          Effect.catch((error) =>
-            log(
-              `reaction ${reaction.action} ${reaction.mark} on ${reaction.ts} given up: ` +
-                `${error.reason}`,
-            ).pipe(Effect.as<ReactionOutcome>("given_up")),
-          ),
-          Effect.flatMap((outcome) =>
-            dispatch({ type: "reaction_done", reaction, outcome }),
-          ),
-        );
+      const freshBackoff = makeFreshBackoff(config);
+      const sh: Shell = {
+        config,
+        api,
+        sink,
+        log,
+        fs,
+        events,
+        timers,
+        connection,
+        tasks,
+        enrichment,
+        waiting: new Map(),
+        freshBackoff,
+        backoffs: {
+          connection: yield* freshBackoff,
+          delivery: yield* freshBackoff,
+        },
+        state: initialState(config.core),
+        live: null,
       };
+      const stepping = stepOnce(sh);
+      const dying = crashed(sh);
 
-      // A timer is a sleeping fiber; setting one of the same name replaces it.
-      const setTimer = (name: TimerName, atMs: number): Effect.Effect<void> =>
-        Effect.gen(function* () {
-          const now = yield* Clock.currentTimeMillis;
-          yield* replaceTimer(
-            timers,
-            name,
-            atMs - now,
-            dispatch({ type: "timer", name }),
-          );
-        });
-
-      // R8: each run of tries steps its own copy of the backoff schedule, in
-      // the order the core decided the waits; a reset starts a fresh copy.
-      // The wait counts from the step that decided it, as a set_timer does.
-      const freshBackoff = Schedule.toStep(
-        backoffSchedule(config.core.maxBackoffMs),
-      );
-      const backoffs: Record<Backoff, Effect.Success<typeof freshBackoff>> = {
-        connection: yield* freshBackoff,
-        delivery: yield* freshBackoff,
-      };
-      const backOff = (
-        backoff: Backoff,
-        timer: TimerName,
-        decidedAtMs: number,
-      ): Effect.Effect<void> =>
-        backoffs[backoff](decidedAtMs, undefined).pipe(
-          // The schedule never ends, so a Done here is a defect.
-          Effect.orDie,
-          Effect.flatMap(([, delay]) =>
-            setTimer(timer, decidedAtMs + Duration.toMillis(delay)),
-          ),
-        );
-      const resetBackoff = (backoff: Backoff): Effect.Effect<void> =>
-        freshBackoff.pipe(
-          Effect.map((fresh) => {
-            backoffs[backoff] = fresh;
-          }),
-        );
-
-      const ack = (generation: number, envelopeId: string) =>
-        Effect.suspend(() => {
-          const current = live;
-          if (current === null || current.generation !== generation)
-            return Effect.void;
-          return Effect.raceFirst(
-            current.writer
-              .write(JSON.stringify({ envelope_id: envelopeId }))
-              .pipe(Effect.ignore),
-            Deferred.await(current.ended),
-          );
-        });
-
-      const run = (
-        effect: CoreEffect,
-        now: number,
-      ): Effect.Effect<void, ShellStopped, Socket.WebSocketConstructor> => {
-        switch (effect.type) {
-          case "save":
-            return writeSaved(fs, config.stateFile, effect.saved);
-          case "set_timer":
-            return setTimer(effect.name, effect.atMs);
-          case "back_off":
-            return backOff(effect.backoff, effect.timer, now);
-          case "reset_backoff":
-            return resetBackoff(effect.backoff);
-          case "log":
-            return log(effect.message);
-          case "ack":
-            return ack(effect.generation, effect.envelopeId);
-          case "connect":
-            return FiberHandle.run(
-              connection,
-              connectTo(effect.generation),
-            ).pipe(Effect.asVoid);
-          case "fetch_history":
-            return fetchInto(
-              effect.catchUpId,
-              api.history(config.core.channel, msToTs(effect.oldestMs)),
-              ({ messages, threads }) => ({
-                type: "history_loaded",
-                catchUpId: effect.catchUpId,
-                messages,
-                threads,
-              }),
-            );
-          case "fetch_replies":
-            return fetchInto(
-              effect.catchUpId,
-              api.replies(
-                config.core.channel,
-                effect.threadTs,
-                msToTs(effect.oldestMs),
-              ),
-              // A reply heads no thread, so a skipped one gives none.
-              ({ messages }) => ({
-                type: "replies_loaded",
-                catchUpId: effect.catchUpId,
-                threadTs: effect.threadTs,
-                messages,
-              }),
-            );
-          case "mark_answer": {
-            const answers = waiting.get(effect.ts) ?? [];
-            waiting.delete(effect.ts);
-            return Effect.forEach(answers, (answer) =>
-              Deferred.succeed(answer, effect.taken),
-            ).pipe(Effect.asVoid);
-          }
-          case "react":
-            return FiberSet.run(tasks, react(effect.reaction)).pipe(
-              Effect.asVoid,
-            );
-          case "deliver":
-            return Effect.sync(() =>
-              enrichment.rememberParent(effect.delivery),
-            ).pipe(
-              Effect.andThen(FiberSet.run(tasks, deliver(effect.delivery))),
-              Effect.asVoid,
-            );
-        }
-      };
-
-      // One event through the core, then its effects in order.
-      const stepOnce = Effect.gen(function* () {
-        const event = yield* Queue.take(events);
-        const now = yield* Clock.currentTimeMillis;
-        const result = yield* Effect.try({
-          try: () => step(state, event, now),
-          catch: (error) =>
-            new ShellStopped({ reason: `core stopped: ${message(error)}` }),
-        });
-        state = result.state;
-        for (const effect of result.effects) yield* run(effect, now);
-      });
-
-      // A fiber that died stops the listener loudly, as an unhandled
-      // rejection did before; replacing a timer or a connection is no death.
-      const crashed: Effect.Effect<never, ShellStopped> = Effect.raceFirst(
-        FiberSet.join(tasks),
-        Effect.raceFirst(FiberHandle.join(connection), FiberMap.join(timers)),
-      ).pipe(
-        Effect.andThen(Effect.never),
-        Effect.catchCause((cause) =>
-          Effect.fail(
-            new ShellStopped({
-              reason: `a fiber of the shell stopped: ${message(Cause.squash(cause))}`,
-            }),
-          ),
-        ),
-      );
-
-      yield* dispatch({ type: "started", saved });
-      // R18: each message the session marks done becomes an event, after the
-      // saved state, and its call is answered by the core's mark_answer. The
-      // loop only moves marks between queues, so it runs outside the task
-      // set, whose join must end when a task fails.
-      yield* Effect.forkScoped(
-        Effect.forever(
-          Queue.take(sink.marks).pipe(
-            Effect.flatMap((mark) =>
-              Effect.sync(() =>
-                waiting.set(mark.ts, [
-                  ...(waiting.get(mark.ts) ?? []),
-                  mark.answer,
-                ]),
-              ).pipe(
-                Effect.andThen(dispatch({ type: "marked_done", ts: mark.ts })),
-              ),
-            ),
-          ),
-        ),
-      );
+      yield* dispatch(sh, { type: "started", saved });
+      yield* Effect.forkScoped(forwardMarks(sh));
       yield* Effect.raceFirst(
-        Effect.raceFirst(Effect.forever(stepOnce), crashed),
+        Effect.raceFirst(Effect.forever(stepping), dying),
         Deferred.await(sink.closed).pipe(
           Effect.andThen(log("stopping: the session closed stdin")),
         ),
