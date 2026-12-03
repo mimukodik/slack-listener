@@ -231,6 +231,25 @@ function failable(method: string, params: URLSearchParams): boolean {
   return method.startsWith("conversations.") && params.get("limit") !== "1";
 }
 
+type OutputLine = {
+  id?: number | string | null;
+  error?: { code?: number };
+  method?: string;
+  params?: { content: string; meta: Record<string, string> };
+  result?: {
+    capabilities?: { experimental?: Record<string, unknown> };
+    isError?: boolean;
+  };
+};
+
+type ApiCall = {
+  readonly method: string;
+  readonly params: URLSearchParams;
+  readonly failOnce: boolean;
+  readonly generation: number;
+  readonly epoch: number;
+};
+
 export class World {
   readonly runtime: SimRuntime;
   readonly slack = new SlackFake();
@@ -410,7 +429,53 @@ export class World {
     this.expectedParents.clear();
     const stdin = Effect.runSync(Queue.unbounded<Uint8Array, Cause.Done>());
     this.stdin = stdin;
-    const stdio = Stdio.layerTest({
+    const stdio = this.stdioLayer(stdin);
+    const fs = this.fileSystemLayer();
+    const config = this.config;
+    const program = Effect.gen(function* () {
+      const log = yield* makeLog;
+      yield* runListener(
+        config,
+        { bot: "xoxb-simulation-secret", app: "xapp-simulation-secret" },
+        log,
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          stdio,
+          fs,
+          FetchHttpClient.layer,
+          Layer.succeed(Socket.WebSocketConstructor)((_url) => {
+            const socket = new WorldSocket(this, ++this.socketCounter);
+            this.socket = socket;
+            return socket;
+          }),
+        ),
+      ),
+      Effect.provideService(FetchHttpClient.Fetch, this.fetch),
+    );
+    this.runtime.start(program);
+    this.answer(() => {
+      Effect.runSync(
+        Queue.offer(
+          stdin,
+          encoder.encode(
+            `${JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "initialize",
+              params: { protocolVersion: "2025-06-18" },
+            })}\n` +
+              `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
+          ),
+        ),
+      );
+    });
+  }
+
+  private stdioLayer(stdin: Queue.Queue<Uint8Array, Cause.Done>) {
+    return Stdio.layerTest({
       stdin: Stream.fromQueue(stdin),
       stdout: () =>
         Sink.forEach((chunk: string | Uint8Array) =>
@@ -462,7 +527,10 @@ export class World {
           }),
         ),
     });
-    const fs = FileSystem.layerNoop({
+  }
+
+  private fileSystemLayer() {
+    return FileSystem.layerNoop({
       makeDirectory: () => this.wait(() => {}),
       readFileString: (path) =>
         this.wait(() => this.files.get(path)).pipe(
@@ -494,151 +562,15 @@ export class World {
           this.files.delete(from);
         }),
     });
-    const config = this.config;
-    const program = Effect.gen(function* () {
-      const log = yield* makeLog;
-      yield* runListener(
-        config,
-        { bot: "xoxb-simulation-secret", app: "xapp-simulation-secret" },
-        log,
-      );
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          stdio,
-          fs,
-          FetchHttpClient.layer,
-          Layer.succeed(Socket.WebSocketConstructor)((_url) => {
-            const socket = new WorldSocket(this, ++this.socketCounter);
-            this.socket = socket;
-            return socket;
-          }),
-        ),
-      ),
-      Effect.provideService(FetchHttpClient.Fetch, this.fetch),
-    );
-    this.runtime.start(program);
-    this.answer(() => {
-      Effect.runSync(
-        Queue.offer(
-          stdin,
-          encoder.encode(
-            `${JSON.stringify({
-              jsonrpc: "2.0",
-              id: 1,
-              method: "initialize",
-              params: { protocolVersion: "2025-06-18" },
-            })}\n` +
-              `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
-          ),
-        ),
-      );
-    });
   }
 
   // Bun's fetch type carries preconnect; the fake world refuses it, since a
   // simulated run must not open a real connection.
   private readonly fetch: typeof globalThis.fetch = Object.assign(
     async (input: string | URL | Request, init?: RequestInit) => {
-      const url = new URL(input instanceof Request ? input.url : String(input));
-      const method = url.pathname.split("/").at(-1) ?? "";
-      this.touch();
-      if (method === "apps.connections.open" && this.reconnectByMs !== null) {
-        if (this.now > this.reconnectByMs + 50)
-          throw new SafetyViolation(`R8: reconnect started after the 60s cap`);
-        this.reconnectByMs = null;
-      }
-      const body = init?.body;
-      const params = new URLSearchParams(
-        body instanceof Uint8Array
-          ? decoder.decode(body)
-          : typeof body === "string"
-            ? body
-            : body instanceof URLSearchParams
-              ? body.toString()
-              : "",
-      );
-      if (
-        method.startsWith("reactions.") &&
-        new Headers(init?.headers).get("authorization") !==
-          "Bearer xoxb-simulation-secret"
-      )
-        throw new SafetyViolation(`R18: ${method} not made as the own bot`);
-      const epoch = this.runtime.epoch;
-      const generation = this.socketCounter;
-      this.options.trace?.push(
-        `${this.now} api ${method} ${params.toString()}`,
-      );
-      // Taken when the call is made, so "the next call" is the next one the
-      // program starts. False in sampled runs, so the choices below are read
-      // exactly as before.
-      const failOnce = this.takeFailure(method, params);
+      const call = this.startCall(input, init);
       return new Promise<Response>((resolve, reject) => {
-        this.answer(
-          () => {
-            if (epoch !== this.runtime.epoch)
-              throw new Error("fetch answer crossed a crash");
-            if (
-              (failOnce && !method.startsWith("reactions.")) ||
-              (this.apiFailing &&
-                params.get("limit") !== "1" &&
-                method.startsWith("conversations.") &&
-                this.choices.chance(50)) ||
-              (method === "apps.connections.open" &&
-                (this.outage || (this.faultsOn && this.choices.chance(10))))
-            ) {
-              this.coverage.apiFailures += 1;
-              this.failCall(resolve, reject);
-              return;
-            }
-            if (
-              method.startsWith("reactions.") &&
-              (failOnce || (this.apiFailing && this.choices.chance(50)))
-            ) {
-              this.coverage.reactionFaults += 1;
-              const ts = params.get("timestamp") ?? "";
-              const call = `${method} ${ts}`;
-              const failures = (this.slack.reactionFailures.get(call) ?? 0) + 1;
-              this.slack.reactionFailures.set(call, failures);
-              if (failures >= reactionTries) {
-                this.slack.reactionGivenUp.add(ts);
-                const own = [...(this.slack.reactions.get(ts) ?? [])].some(
-                  (key) => key.startsWith(`${people.ownBot}:`),
-                );
-                if (method === "reactions.add" && !own)
-                  this.slack.firstMarkGivenUp.add(ts);
-              }
-              this.failCall(resolve, reject);
-              return;
-            }
-            if (method.startsWith("reactions."))
-              this.slack.reactionFailures.delete(
-                `${method} ${params.get("timestamp") ?? ""}`,
-              );
-            if (
-              (method === "conversations.history" ||
-                method === "conversations.replies") &&
-              generation !== this.socketCounter
-            )
-              this.coverage.staleCatchUpReplies += 1;
-            resolve(
-              new Response(JSON.stringify(this.response(method, params)), {
-                status: 200,
-                headers: { "content-type": "application/json" },
-              }),
-            );
-          },
-          // Reaction calls are as slow as reads, so a removal could overtake
-          // its addition if the listener sent both at once.
-          this.latency(
-            10,
-            method.startsWith("conversations.") ||
-              method.startsWith("reactions.")
-              ? 5000
-              : 100,
-          ),
-        );
+        this.scheduleAnswer(call, resolve, reject);
       });
     },
     {
@@ -647,6 +579,130 @@ export class World {
       },
     },
   );
+
+  // The part of a fetch that runs when the program makes the call.
+  private startCall(
+    input: string | URL | Request,
+    init?: RequestInit,
+  ): ApiCall {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    const method = url.pathname.split("/").at(-1) ?? "";
+    this.touch();
+    if (method === "apps.connections.open" && this.reconnectByMs !== null) {
+      if (this.now > this.reconnectByMs + 50)
+        throw new SafetyViolation(`R8: reconnect started after the 60s cap`);
+      this.reconnectByMs = null;
+    }
+    const body = init?.body;
+    const params = new URLSearchParams(
+      body instanceof Uint8Array
+        ? decoder.decode(body)
+        : typeof body === "string"
+          ? body
+          : body instanceof URLSearchParams
+            ? body.toString()
+            : "",
+    );
+    if (
+      method.startsWith("reactions.") &&
+      new Headers(init?.headers).get("authorization") !==
+        "Bearer xoxb-simulation-secret"
+    )
+      throw new SafetyViolation(`R18: ${method} not made as the own bot`);
+    const epoch = this.runtime.epoch;
+    const generation = this.socketCounter;
+    this.options.trace?.push(`${this.now} api ${method} ${params.toString()}`);
+    // Taken when the call is made, so "the next call" is the next one the
+    // program starts. False in sampled runs, so the choices below are read
+    // exactly as before.
+    const failOnce = this.takeFailure(method, params);
+    return { method, params, failOnce, generation, epoch };
+  }
+
+  private scheduleAnswer(
+    call: ApiCall,
+    resolve: (response: Response) => void,
+    reject: (error: Error) => void,
+  ): void {
+    this.answer(
+      () => {
+        if (call.epoch !== this.runtime.epoch)
+          throw new Error("fetch answer crossed a crash");
+        this.answerCall(call, resolve, reject);
+      },
+      // Reaction calls are as slow as reads, so a removal could overtake
+      // its addition if the listener sent both at once.
+      this.latency(
+        10,
+        call.method.startsWith("conversations.") ||
+          call.method.startsWith("reactions.")
+          ? 5000
+          : 100,
+      ),
+    );
+  }
+
+  // What the fake Slack answers to a call, once its latency has passed.
+  private answerCall(
+    call: ApiCall,
+    resolve: (response: Response) => void,
+    reject: (error: Error) => void,
+  ): void {
+    const { method, params, failOnce, generation } = call;
+    if (
+      (failOnce && !method.startsWith("reactions.")) ||
+      (this.apiFailing &&
+        params.get("limit") !== "1" &&
+        method.startsWith("conversations.") &&
+        this.choices.chance(50)) ||
+      (method === "apps.connections.open" &&
+        (this.outage || (this.faultsOn && this.choices.chance(10))))
+    ) {
+      this.coverage.apiFailures += 1;
+      this.failCall(resolve, reject);
+      return;
+    }
+    if (
+      method.startsWith("reactions.") &&
+      (failOnce || (this.apiFailing && this.choices.chance(50)))
+    ) {
+      this.coverage.reactionFaults += 1;
+      this.recordReactionFailure(method, params);
+      this.failCall(resolve, reject);
+      return;
+    }
+    if (method.startsWith("reactions."))
+      this.slack.reactionFailures.delete(
+        `${method} ${params.get("timestamp") ?? ""}`,
+      );
+    if (
+      (method === "conversations.history" ||
+        method === "conversations.replies") &&
+      generation !== this.socketCounter
+    )
+      this.coverage.staleCatchUpReplies += 1;
+    resolve(
+      new Response(JSON.stringify(this.response(method, params)), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+  }
+
+  private recordReactionFailure(method: string, params: URLSearchParams): void {
+    const ts = params.get("timestamp") ?? "";
+    const call = `${method} ${ts}`;
+    const failures = (this.slack.reactionFailures.get(call) ?? 0) + 1;
+    this.slack.reactionFailures.set(call, failures);
+    if (failures >= reactionTries) {
+      this.slack.reactionGivenUp.add(ts);
+      const own = [...(this.slack.reactions.get(ts) ?? [])].some((key) =>
+        key.startsWith(`${people.ownBot}:`),
+      );
+      if (method === "reactions.add" && !own)
+        this.slack.firstMarkGivenUp.add(ts);
+    }
+  }
 
   // A failed call: the network fails, or, in a sampled run, Slack answers
   // with a body that does not decode as a whole (R21). Either way the call
@@ -708,60 +764,62 @@ export class World {
           ),
           params,
         );
-      case "conversations.replies": {
-        this.coverage.repliesFetched += 1;
-        const ts = params.get("ts") ?? "";
-        // R21: a thread under a parent that does not decode: Slack answers
-        // with that parent first, as it does with any parent.
-        if (this.unreadable.has(ts))
-          return params.get("limit") === "1"
-            ? { ok: true, messages: [this.unreadableEvent(ts)] }
-            : this.page(
-                [
-                  this.unreadableEvent(ts),
-                  ...this.slack.replies(
-                    params.get("channel") ?? "",
-                    ts,
-                    params.get("oldest") ?? "0",
-                  ),
-                ],
-                params,
-              );
-        if (params.get("limit") === "1") {
-          const parent = this.slack.messages.get(ts);
-          if (
-            parent !== undefined &&
-            !parent.deleted &&
-            !this.expectedParents.has(ts)
-          )
-            this.expectedParents.set(ts, {
-              text: parent.text,
-              user: parent.author.user ?? "",
-              configured:
-                parent.author.label !== "stranger" &&
-                parent.author.label !== "stranger_bot",
-            });
-          return {
-            ok: true,
-            messages:
-              parent === undefined || parent.deleted ? [] : [toSlack(parent)],
-          };
-        }
-        return this.page(
-          this.slack.replies(
-            params.get("channel") ?? "",
-            ts,
-            params.get("oldest") ?? "0",
-          ),
-          params,
-        );
-      }
+      case "conversations.replies":
+        return this.repliesResponse(params);
       case "reactions.add":
       case "reactions.remove":
         return this.reaction(method, params);
       default:
         throw new SafetyViolation(`R3: unexpected Slack write/API ${method}`);
     }
+  }
+  private repliesResponse(params: URLSearchParams): object {
+    this.coverage.repliesFetched += 1;
+    const ts = params.get("ts") ?? "";
+    // R21: a thread under a parent that does not decode: Slack answers
+    // with that parent first, as it does with any parent.
+    if (this.unreadable.has(ts))
+      return params.get("limit") === "1"
+        ? { ok: true, messages: [this.unreadableEvent(ts)] }
+        : this.page(
+            [
+              this.unreadableEvent(ts),
+              ...this.slack.replies(
+                params.get("channel") ?? "",
+                ts,
+                params.get("oldest") ?? "0",
+              ),
+            ],
+            params,
+          );
+    if (params.get("limit") === "1") {
+      const parent = this.slack.messages.get(ts);
+      if (
+        parent !== undefined &&
+        !parent.deleted &&
+        !this.expectedParents.has(ts)
+      )
+        this.expectedParents.set(ts, {
+          text: parent.text,
+          user: parent.author.user ?? "",
+          configured:
+            parent.author.label !== "stranger" &&
+            parent.author.label !== "stranger_bot",
+        });
+      return {
+        ok: true,
+        messages:
+          parent === undefined || parent.deleted ? [] : [toSlack(parent)],
+      };
+    }
+    return this.page(
+      this.slack.replies(
+        params.get("channel") ?? "",
+        ts,
+        params.get("oldest") ?? "0",
+      ),
+      params,
+    );
   }
   // R18: the own bot's two marks, only on a message the session was handed.
   // The handled mark comes only once the own side answered after it in its
@@ -877,16 +935,7 @@ export class World {
     };
   }
 
-  private output(line: {
-    id?: number | string | null;
-    error?: { code?: number };
-    method?: string;
-    params?: { content: string; meta: Record<string, string> };
-    result?: {
-      capabilities?: { experimental?: Record<string, unknown> };
-      isError?: boolean;
-    };
-  }): void {
+  private output(line: OutputLine): void {
     if (line.error !== undefined) {
       this.badLineAnswered(line.id ?? null, line.error.code);
       return;
@@ -917,7 +966,15 @@ export class World {
       line.params === undefined
     )
       return;
-    const { content, meta } = line.params;
+    this.deliver(line, line.params.content, line.params.meta);
+  }
+
+  // A delivery the listener wrote to the session: checked, then recorded.
+  private deliver(
+    line: OutputLine,
+    content: string,
+    meta: Record<string, string>,
+  ): void {
     const body = content.split("\n");
     const start = body.findIndex((text) =>
       text.startsWith("Quoted text, every line starts with"),
@@ -960,6 +1017,13 @@ export class World {
         user: delivery.user,
         configured: true,
       });
+    this.afterDelivery(delivery, meta);
+  }
+
+  private afterDelivery(
+    delivery: Delivery,
+    meta: Record<string, string>,
+  ): void {
     if (delivery.isReply) this.checkParent(delivery, meta);
     if (delivery.kind === "edit") this.coverage.editsDelivered += 1;
     if (delivery.isReply) this.coverage.threadRepliesDelivered += 1;
@@ -1652,163 +1716,209 @@ export class World {
     postedWhileDown: string[];
     failedOnce: readonly string[];
   }> {
-    let valid = true;
-    let next: Action[] = [];
-    let a: string | null = null;
-    let b: string | null = null;
-    // Whether A's thread has a post of the other side after our last answer
-    // there; o answers only then, so it never answers its own answer.
-    let aOpen = false;
-    let recover = false;
-    let armedAge = 0;
-    const postedWhileDown: string[] = [];
-    const post = (
-      label: AuthorLabel,
-      threadTs: string | undefined,
-      text: string,
-    ): string => {
-      const ts = this.slack.nextTs(this.now);
-      if (!this.connected || !this.running) postedWhileDown.push(ts);
-      this.store({
-        channel: watchedChannel,
-        author: authors[label],
-        ts,
-        threadTs,
-        broadcast: false,
-        text,
-        editedTs: undefined,
-        deleted: false,
-        noise: false,
-      });
-      return ts;
+    const script: Script = {
+      valid: true,
+      next: [],
+      a: null,
+      b: null,
+      // Whether A's thread has a post of the other side after our last answer
+      // there; o answers only then, so it never answers its own answer.
+      aOpen: false,
+      recover: false,
+      armedAge: 0,
+      postedWhileDown: [],
     };
-    const allows = (action: Action): boolean => {
-      switch (action) {
-        case "A":
-          return a === null;
-        case "B":
-          return b === null;
-        case "a":
-          return a !== null;
-        case "b":
-          return b !== null;
-        case "e":
-          return this.slack.messages.size > 0;
-        case "d":
-          return this.running && !this.outage;
-        case "c":
-          return this.running && !this.crashArmed;
-        case "u":
-          return this.lastEnvelope !== null && this.running;
-        case "o":
-          return a !== null && aOpen;
-        case "m":
-          return this.running && this.unmarkedDelivery() !== null;
-        case "f":
-          return !this.failNext;
-      }
+    this.scheduleScript(script, sequence);
+    const result = await this.drive();
+    return {
+      valid: script.valid,
+      next: script.next,
+      result,
+      postedWhileDown: script.postedWhileDown,
+      failedOnce: this.failedOnce,
     };
-    // allows and perform must agree; perform throws if allows let through an
-    // action whose state is missing, so the two cannot drift silently.
-    const present = <T>(value: T | null | undefined, action: Action): T => {
-      if (value === null || value === undefined)
-        throw new Error(`exhaustive ${action} allowed without its state`);
-      return value;
-    };
-    const perform = (action: Action, index: number): void => {
-      switch (action) {
-        case "A":
-          a = post("other_person", undefined, "starter A");
-          aOpen = true;
-          break;
-        case "B":
-          b = post("own_agent", undefined, "starter B");
-          break;
-        case "a":
-          post("other_agent", present(a, "a"), `reply A ${index}`);
-          aOpen = true;
-          break;
-        case "b":
-          post("other_person", present(b, "b"), `reply B ${index}`);
-          break;
-        case "e": {
-          const target = present([...this.slack.messages.values()].at(-1), "e");
-          const previous = toSlack(target);
-          target.text += ` (edited ${index})`;
-          target.editedTs = this.slack.nextTs(this.now);
-          this.emit(
-            changedEvent(
-              previous,
-              toSlack(target),
-              this.slack.nextTs(this.now),
-            ),
-          );
-          break;
-        }
-        case "d":
-          this.outage = true;
-          this.socket?.close(1006);
-          recover = true;
-          break;
-        case "c":
-          this.crashArmed = true;
-          armedAge = 0;
-          break;
-        case "u": {
-          const envelope = present(this.lastEnvelope, "u");
-          this.socket?.frame({
-            type: "events_api",
-            envelope_id: envelope.id,
-            payload: { event: envelope.message },
-          });
-          break;
-        }
-        case "o":
-          post("own_agent", present(a, "o"), `answer A ${index}`);
-          aOpen = false;
-          break;
-        case "m":
-          // Through the session's stdio, as the sampled session calls done.
-          this.markDone(present(this.unmarkedDelivery(), "m"), 0);
-          break;
-        case "f":
-          this.failNext = true;
-          break;
-      }
-    };
+  }
+
+  private scheduleScript(script: Script, sequence: string): void {
     for (let index = 0; index < sequence.length; index += 1) {
       const action = sequence[index];
       if (action === undefined || !isAction(action))
         throw new Error(`unknown exhaustive action ${action}`);
       this.schedule((index + 1) * 4000, () => {
-        if (!valid) return;
-        const recovering = recover;
-        recover = false;
-        if (allows(action)) perform(action, index);
-        else valid = false;
+        if (!script.valid) return;
+        const recovering = script.recover;
+        script.recover = false;
+        if (this.scriptAllows(script, action))
+          this.scriptPerform(script, action, index);
+        else script.valid = false;
         if (recovering) this.outage = false;
         this.schedule(3990, () => {
           if (this.crashArmed) {
-            if (armedAge >= 1) {
+            if (script.armedAge >= 1) {
               this.crashArmed = false;
               this.crash(4001);
-            } else armedAge += 1;
+            } else script.armedAge += 1;
           }
         });
       });
     }
     this.schedule((sequence.length + 1) * 4000, () => {
-      if (valid) next = alphabet.filter(allows);
+      if (script.valid)
+        script.next = alphabet.filter((action) =>
+          this.scriptAllows(script, action),
+        );
       this.outage = false;
       this.finish();
     });
-    const result = await this.drive();
-    return {
-      valid,
-      next,
-      result,
-      postedWhileDown,
-      failedOnce: this.failedOnce,
-    };
+  }
+
+  private scriptPost(
+    script: Script,
+    label: AuthorLabel,
+    threadTs: string | undefined,
+    text: string,
+  ): string {
+    const ts = this.slack.nextTs(this.now);
+    if (!this.connected || !this.running) script.postedWhileDown.push(ts);
+    this.store({
+      channel: watchedChannel,
+      author: authors[label],
+      ts,
+      threadTs,
+      broadcast: false,
+      text,
+      editedTs: undefined,
+      deleted: false,
+      noise: false,
+    });
+    return ts;
+  }
+
+  private scriptAllows(script: Script, action: Action): boolean {
+    switch (action) {
+      case "A":
+        return script.a === null;
+      case "B":
+        return script.b === null;
+      case "a":
+        return script.a !== null;
+      case "b":
+        return script.b !== null;
+      case "e":
+        return this.slack.messages.size > 0;
+      case "d":
+        return this.running && !this.outage;
+      case "c":
+        return this.running && !this.crashArmed;
+      case "u":
+        return this.lastEnvelope !== null && this.running;
+      case "o":
+        return script.a !== null && script.aOpen;
+      case "m":
+        return this.running && this.unmarkedDelivery() !== null;
+      case "f":
+        return !this.failNext;
+    }
+  }
+
+  private scriptEdit(index: number): void {
+    const target = present([...this.slack.messages.values()].at(-1), "e");
+    const previous = toSlack(target);
+    target.text += ` (edited ${index})`;
+    target.editedTs = this.slack.nextTs(this.now);
+    this.emit(
+      changedEvent(previous, toSlack(target), this.slack.nextTs(this.now)),
+    );
+  }
+
+  private scriptPerform(script: Script, action: Action, index: number): void {
+    switch (action) {
+      case "A":
+        script.a = this.scriptPost(
+          script,
+          "other_person",
+          undefined,
+          "starter A",
+        );
+        script.aOpen = true;
+        break;
+      case "B":
+        script.b = this.scriptPost(script, "own_agent", undefined, "starter B");
+        break;
+      case "a":
+        this.scriptPost(
+          script,
+          "other_agent",
+          present(script.a, "a"),
+          `reply A ${index}`,
+        );
+        script.aOpen = true;
+        break;
+      case "b":
+        this.scriptPost(
+          script,
+          "other_person",
+          present(script.b, "b"),
+          `reply B ${index}`,
+        );
+        break;
+      case "e":
+        this.scriptEdit(index);
+        break;
+      case "d":
+        this.outage = true;
+        this.socket?.close(1006);
+        script.recover = true;
+        break;
+      case "c":
+        this.crashArmed = true;
+        script.armedAge = 0;
+        break;
+      case "u": {
+        const envelope = present(this.lastEnvelope, "u");
+        this.socket?.frame({
+          type: "events_api",
+          envelope_id: envelope.id,
+          payload: { event: envelope.message },
+        });
+        break;
+      }
+      case "o":
+        this.scriptPost(
+          script,
+          "own_agent",
+          present(script.a, "o"),
+          `answer A ${index}`,
+        );
+        script.aOpen = false;
+        break;
+      case "m":
+        // Through the session's stdio, as the sampled session calls done.
+        this.markDone(present(this.unmarkedDelivery(), "m"), 0);
+        break;
+      case "f":
+        this.failNext = true;
+        break;
+    }
   }
 }
+
+// The exhaustive driver's state for one sequence.
+type Script = {
+  valid: boolean;
+  next: Action[];
+  a: string | null;
+  b: string | null;
+  aOpen: boolean;
+  recover: boolean;
+  armedAge: number;
+  readonly postedWhileDown: string[];
+};
+
+// allows and perform must agree; perform throws if allows let through an
+// action whose state is missing, so the two cannot drift silently.
+const present = <T>(value: T | null | undefined, action: Action): T => {
+  if (value === null || value === undefined)
+    throw new Error(`exhaustive ${action} allowed without its state`);
+  return value;
+};
