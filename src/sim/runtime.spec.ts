@@ -337,35 +337,40 @@ describe("simulation runtime: one seed, one run", () => {
     expect(log).toEqual([]);
   });
 
-  it("a busy fiber is preempted at a point the seed picks; choice 0 is Effect's own order", async () => {
-    // Two fibers that never wait: only the per-turn budget interleaves them.
-    const busyPair = (log: string[]) => {
-      const busy = (id: string) =>
-        Effect.forEach(
-          Array.from({ length: 1000 }, (_, i) => i),
-          () => Effect.sync(() => log.push(id)),
-          { discard: true },
-        );
-      return Effect.all([busy("a"), busy("b")], { concurrency: "unbounded" });
-    };
-    const simulated = async (seed: number, tape: readonly number[] = []) => {
-      const runtime = new SimRuntime(seed, tape);
-      const log: string[] = [];
-      runtime.start(busyPair(log));
-      expect((await runtime.run(limits, host)).kind).toBe("done");
-      return log.join("");
-    };
-    const orders = new Set<string>();
-    for (let seed = 1; seed <= 30; seed += 1) orders.add(await simulated(seed));
-    // Measured: 20 distinct orders over these 30 seeds.
-    expect(orders.size).toBeGreaterThan(10);
-    // The same program on Effect's real, default scheduler.
-    const realLog: string[] = [];
-    await Effect.runPromise(busyPair(realLog));
-    const real = realLog.join("");
-    expect(real).toMatch(/ab|ba/);
-    expect(await simulated(1, new Array<number>(5000).fill(0))).toBe(real);
-  });
+  it(
+    "a busy fiber is preempted at a point the seed picks; choice 0 is Effect's own " +
+      "order",
+    async () => {
+      // Two fibers that never wait: only the per-turn budget interleaves them.
+      const busyPair = (log: string[]) => {
+        const busy = (id: string) =>
+          Effect.forEach(
+            Array.from({ length: 1000 }, (_, i) => i),
+            () => Effect.sync(() => log.push(id)),
+            { discard: true },
+          );
+        return Effect.all([busy("a"), busy("b")], { concurrency: "unbounded" });
+      };
+      const simulated = async (seed: number, tape: readonly number[] = []) => {
+        const runtime = new SimRuntime(seed, tape);
+        const log: string[] = [];
+        runtime.start(busyPair(log));
+        expect((await runtime.run(limits, host)).kind).toBe("done");
+        return log.join("");
+      };
+      const orders = new Set<string>();
+      for (let seed = 1; seed <= 30; seed += 1)
+        orders.add(await simulated(seed));
+      // Measured: 20 distinct orders over these 30 seeds.
+      expect(orders.size).toBeGreaterThan(10);
+      // The same program on Effect's real, default scheduler.
+      const realLog: string[] = [];
+      await Effect.runPromise(busyPair(realLog));
+      const real = realLog.join("");
+      expect(real).toMatch(/ab|ba/);
+      expect(await simulated(1, new Array<number>(5000).fill(0))).toBe(real);
+    },
+  );
 
   it("a crash drops the process's ready tasks", async () => {
     for (let seed = 1; seed <= 20; seed += 1) {

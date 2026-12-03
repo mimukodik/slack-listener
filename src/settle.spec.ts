@@ -94,28 +94,36 @@ function twoInstances(
 }
 
 describe("R12 and R13: two instances whose agents answer every message settle", () => {
-  it("R12: the agent run in a thread never exceeds the cap by more than one, and posting stops", () => {
-    fc.assert(
-      fc.property(
-        fc.integer(),
-        fc.integer({ min: 1, max: 25 }),
-        fc.integer({ min: 0, max: 60 }),
-        (seed, cap, ack) => {
-          const result = twoInstances(seed, { agentRunCap: cap }, ack);
-          expect(result.maxRun).toBeLessThanOrEqual(cap + 1);
-          expect(result.settledWithin).not.toBeNull();
-        },
-      ),
-      { numRuns: 300 },
-    );
-  });
+  it(
+    "R12: the agent run in a thread never exceeds the cap by more than one, and posting " +
+      "stops",
+    () => {
+      fc.assert(
+        fc.property(
+          fc.integer(),
+          fc.integer({ min: 1, max: 25 }),
+          fc.integer({ min: 0, max: 60 }),
+          (seed, cap, ack) => {
+            const result = twoInstances(seed, { agentRunCap: cap }, ack);
+            expect(result.maxRun).toBeLessThanOrEqual(cap + 1);
+            expect(result.settledWithin).not.toBeNull();
+          },
+        ),
+        { numRuns: 300 },
+      );
+    },
+  );
 
-  it("R12: with no acknowledgements at all, the cap alone stops two always-answering agents", () => {
-    const result = twoInstances(7, { agentRunCap: 4 }, 0);
-    expect(result.settledWithin).not.toBeNull();
-    expect(result.refusals).toBeGreaterThan(0);
-    expect(result.acknowledgements).toBe(0);
-  });
+  it(
+    "R12: with no acknowledgements at all, the cap alone stops two always-answering " +
+      "agents",
+    () => {
+      const result = twoInstances(7, { agentRunCap: 4 }, 0);
+      expect(result.settledWithin).not.toBeNull();
+      expect(result.refusals).toBeGreaterThan(0);
+      expect(result.acknowledgements).toBe(0);
+    },
+  );
 
   it("R12: a person typing in the thread opens it again", () => {
     const posts: ThreadPost[] = Array.from({ length: 4 }, (_, i) => ({
@@ -143,11 +151,15 @@ describe("R12 and R13: two instances whose agents answer every message settle", 
     });
   });
 
-  it("R11 and R13: the footer names agent and person, and carries the marker only when no reply is needed", () => {
-    const ack = `Received, thanks.\n${footer("checker", "Alex", false)}`;
-    const ask = `Can you check this?\n${footer("checker", "Alex", true)}`;
-    expect(ack).toContain("checker for Alex; Alex did not review it.");
-    expect(replyNeededFromText(ack)).toBe(false);
-    expect(replyNeededFromText(ask)).toBe(true);
-  });
+  it(
+    "R11 and R13: the footer names agent and person, and carries the marker only when no reply " +
+      "is needed",
+    () => {
+      const ack = `Received, thanks.\n${footer("checker", "Alex", false)}`;
+      const ask = `Can you check this?\n${footer("checker", "Alex", true)}`;
+      expect(ack).toContain("checker for Alex; Alex did not review it.");
+      expect(replyNeededFromText(ack)).toBe(false);
+      expect(replyNeededFromText(ask)).toBe(true);
+    },
+  );
 });

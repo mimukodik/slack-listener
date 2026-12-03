@@ -167,7 +167,9 @@ if (import.meta.main) {
   for (const violation of result.violations.slice(0, 10))
     console.log(`violation after "${violation.sequence}": ${violation.reason}`);
   console.log(
-    `exhaustive: every sequence up to ${bound} actions over ${alphabet.length}, ${result.sequences} sequences, ${result.violations.length} violations, ${workers} workers, ${Date.now() - startedAt} ms`,
+    `exhaustive: every sequence up to ${bound} actions over ${alphabet.length}, ` +
+      `${result.sequences} sequences, ${result.violations.length} violations, ${workers} ` +
+      `workers, ${Date.now() - startedAt} ms`,
   );
   console.log(`coverage: ${JSON.stringify(result.coverage)}`);
   if (result.violations.length > 0) process.exit(1);

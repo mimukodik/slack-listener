@@ -37,7 +37,8 @@ if (import.meta.main) {
   const { failures, coverage } = await runHubSeeds(seeds, steps);
   for (const line of failures.slice(0, 10)) process.stdout.write(`${line}\n`);
   process.stdout.write(
-    `hub simulator: ${seeds} seeds x ${steps} calls, ${failures.length} failures, ${Date.now() - started} ms\n`,
+    `hub simulator: ${seeds} seeds x ${steps} calls, ${failures.length} failures, ` +
+      `${Date.now() - started} ms\n`,
   );
   process.stdout.write(`coverage: ${JSON.stringify(coverage)}\n`);
   process.exitCode = failures.length === 0 ? 0 : 1;

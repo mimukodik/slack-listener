@@ -101,7 +101,8 @@ export class ReplayMode implements Mode {
     const actual = compactOf(alphaOf(snapshot, nowMs));
     return same(actual, step.expect)
       ? undefined
-      : `replay step ${String(this.index)}: α ${JSON.stringify(actual)}, the model ${JSON.stringify(step.expect)}`;
+      : `replay step ${String(this.index)}: α ${JSON.stringify(actual)}, the model ` +
+          `${JSON.stringify(step.expect)}`;
   }
 
   answered(

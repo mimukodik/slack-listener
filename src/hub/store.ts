@@ -103,10 +103,13 @@ export class TaskStore extends Context.Service<
 >()("hub/TaskStore") {}
 
 const schema = [
-  `CREATE TABLE IF NOT EXISTS hub_events (cursor INTEGER PRIMARY KEY, task_id TEXT NOT NULL, kind TEXT NOT NULL, actor TEXT NOT NULL, at INTEGER NOT NULL, change TEXT NOT NULL)`,
-  `CREATE TABLE IF NOT EXISTS hub_tasks (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, state TEXT NOT NULL, body TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS hub_events (cursor INTEGER PRIMARY KEY, task_id TEXT NOT NULL, ` +
+    `kind TEXT NOT NULL, actor TEXT NOT NULL, at INTEGER NOT NULL, change TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS hub_tasks (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, state TEXT ` +
+    `NOT NULL, body TEXT NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS hub_tasks_state ON hub_tasks (state, seq)`,
-  `CREATE TABLE IF NOT EXISTS hub_requests (principal TEXT NOT NULL, request_key TEXT NOT NULL, request TEXT NOT NULL, answer TEXT NOT NULL, PRIMARY KEY (principal, request_key))`,
+  `CREATE TABLE IF NOT EXISTS hub_requests (principal TEXT NOT NULL, request_key TEXT NOT NULL, ` +
+    `request TEXT NOT NULL, answer TEXT NOT NULL, PRIMARY KEY (principal, request_key))`,
 ];
 
 const EventRow = Schema.Struct({
@@ -186,18 +189,23 @@ const makeStore = Effect.gen(function* () {
           ),
         );
       const after = evolve(before, event);
-      yield* sql`INSERT INTO hub_events (cursor, task_id, kind, actor, at, change) VALUES (${event.cursor}, ${event.taskId}, ${event.change._tag}, ${event.actor}, ${event.at}, ${Schema.encodeSync(changeJson)(event.change)})`;
+      yield* sql`INSERT INTO hub_events (cursor, task_id, kind, actor, at, change) VALUES
+        (${event.cursor}, ${event.taskId}, ${event.change._tag}, ${event.actor}, ${event.at},
+        ${Schema.encodeSync(changeJson)(event.change)})`;
       const body = Schema.encodeSync(taskJson)(after);
       if (before === undefined)
-        yield* sql`INSERT INTO hub_tasks (id, seq, state, body) VALUES (${after.id}, ${event.cursor}, ${after.state}, ${body})`;
+        yield* sql`INSERT INTO hub_tasks (id, seq, state, body) VALUES (${after.id},
+          ${event.cursor}, ${after.state}, ${body})`;
       else
-        yield* sql`UPDATE hub_tasks SET state = ${after.state}, body = ${body} WHERE id = ${after.id}`;
+        yield* sql`UPDATE hub_tasks SET state = ${after.state}, body = ${body} WHERE id =
+          ${after.id}`;
       return { task: after, cursor: event.cursor };
     });
 
   // The next cursor, and the time of the last event (0 when none).
   const head =
-    sql`SELECT COALESCE(MAX(cursor), 0) + 1 AS next, (SELECT at FROM hub_events ORDER BY cursor DESC LIMIT 1) AS lastAt FROM hub_events`.pipe(
+    sql`SELECT COALESCE(MAX(cursor), 0) + 1 AS next, (SELECT at FROM hub_events ORDER BY cursor DESC
+      LIMIT 1) AS lastAt FROM hub_events`.pipe(
       Effect.flatMap(decodeNextRows),
       Effect.map((rows) => ({
         cursor: rows[0]?.next ?? 1,
@@ -271,7 +279,8 @@ const makeStore = Effect.gen(function* () {
           // with the time it runs at, not the time it arrived.
           const now = yield* Clock.currentTimeMillis;
           const prior =
-            yield* sql`SELECT request, answer FROM hub_requests WHERE principal = ${principal} AND request_key = ${requestKey}`.pipe(
+            yield* sql`SELECT request, answer FROM hub_requests WHERE principal = ${principal} AND
+              request_key = ${requestKey}`.pipe(
               Effect.flatMap(decodeRequestRows),
             );
           const first = prior[0];
@@ -280,7 +289,8 @@ const makeStore = Effect.gen(function* () {
               ? yield* Schema.decodeEffect(answerJson)(first.answer)
               : undefined;
           const fresh = yield* apply(principal, request, now);
-          yield* sql`INSERT INTO hub_requests (principal, request_key, request, answer) VALUES (${principal}, ${requestKey}, ${fingerprint}, ${Schema.encodeSync(answerJson)(fresh)})`;
+          yield* sql`INSERT INTO hub_requests (principal, request_key, request, answer) VALUES
+            (${principal}, ${requestKey}, ${fingerprint}, ${Schema.encodeSync(answerJson)(fresh)})`;
           return fresh;
         }),
       );
@@ -306,7 +316,8 @@ const makeStore = Effect.gen(function* () {
     );
 
   const events = (after: number, limit: number) =>
-    sql`SELECT cursor, task_id, actor, at, change FROM hub_events WHERE cursor > ${after} ORDER BY cursor LIMIT ${Math.min(limit, limits.eventsPerReadMax)}`.pipe(
+    sql`SELECT cursor, task_id, actor, at, change FROM hub_events WHERE cursor > ${after} ORDER BY
+      cursor LIMIT ${Math.min(limit, limits.eventsPerReadMax)}`.pipe(
       Effect.flatMap(eventRows),
       Effect.catchTag(["SqlError", "SchemaError"], Effect.die),
     );
@@ -324,7 +335,8 @@ const makeStore = Effect.gen(function* () {
       readonly request_key: string;
       readonly request: string;
       readonly answer: string;
-    }>`SELECT principal, request_key, request, answer FROM hub_requests ORDER BY principal, request_key`;
+    }>`SELECT principal, request_key, request, answer FROM hub_requests ORDER BY principal,
+      request_key`;
     return {
       tasks,
       events: all,

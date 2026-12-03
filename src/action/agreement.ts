@@ -147,10 +147,17 @@ export function disagreement<S>(
       const expected = reference.observations[index];
       const actual = run.observations[index];
       if (!same(actual, expected))
-        return `call ${index} (${call.action} ${JSON.stringify(call.input)} as "${call.bearer}", ${name === "chosen" ? call.surface : name}): ${JSON.stringify(actual)}, direct gave ${JSON.stringify(expected)}`;
+        return (
+          `call ${index} (${call.action} ${JSON.stringify(call.input)} as "${call.bearer}", ` +
+          `${name === "chosen" ? call.surface : name}): ${JSON.stringify(actual)}, direct gave ` +
+          `${JSON.stringify(expected)}`
+        );
     }
     if (!same(run.snapshot, reference.snapshot))
-      return `${name}: store ended ${JSON.stringify(run.snapshot)}, direct ${JSON.stringify(reference.snapshot)}`;
+      return (
+        `${name}: store ended ${JSON.stringify(run.snapshot)}, direct ` +
+        `${JSON.stringify(reference.snapshot)}`
+      );
   }
   return undefined;
 }

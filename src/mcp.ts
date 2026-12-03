@@ -65,7 +65,10 @@ export interface ChannelServerOptions {
 const doneTool = {
   name: "done",
   description:
-    "Mark a Slack message from this channel as handled when it needs no reply. The listener then turns its reaction on the message into a check mark, which tells the sender you have dealt with it. Answering in the message's thread does the same, so you need this only when you do not answer.",
+    "Mark a Slack message from this channel as handled when it needs no reply. The listener then " +
+    "turns its reaction on the message into a check mark, which tells the sender you have " +
+    "dealt with it. Answering in the message's thread does the same, so you need this only " +
+    "when you do not answer.",
   inputSchema: {
     type: "object",
     properties: {

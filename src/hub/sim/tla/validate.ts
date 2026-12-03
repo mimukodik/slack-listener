@@ -29,7 +29,9 @@ function lineOf(line: TraceLine): string {
   const inp = line.inp;
   if (inp === undefined || line.p === undefined || line.k === undefined)
     throw new Error("validate: a call line without its call");
-  const call = `p |-> ${line.p}, k |-> ${line.k}, inp |-> [op |-> "${inp.op}", t |-> ${String(inp.t)}, arg |-> ${inp.arg}]`;
+  const call =
+    `p |-> ${line.p}, k |-> ${line.k}, inp |-> [op |-> "${inp.op}", t |-> ` +
+    `${String(inp.t)}, arg |-> ${inp.arg}]`;
   return `[kind |-> "${line.kind}", ${call}, ans |-> "${line.ans ?? "none"}", alpha |-> ${alpha}]`;
 }
 
@@ -115,10 +117,18 @@ export async function validate(
   if (accepted) return { accepted, lines: mode.lines.length, detail: sim };
   const last = reached(dir, mode.lines);
   const next = mode.lines[last];
+  const nextText =
+    next === undefined
+      ? "?"
+      : `${next.kind} ${next.p ?? ""} ${next.k ?? ""} ` +
+        `${JSON.stringify(next.inp ?? {})} ${next.ans ?? ""}`;
   return {
     accepted,
     lines: mode.lines.length,
-    detail: `${sim}; TLC reaches line ${String(last)} of ${String(mode.lines.length)}, not line ${String(last + 1)}: ${next === undefined ? "?" : `${next.kind} ${next.p ?? ""} ${next.k ?? ""} ${JSON.stringify(next.inp ?? {})} ${next.ans ?? ""}`}`,
+    detail:
+      `${sim}; TLC reaches line ${String(last)} of ${String(mode.lines.length)}, ` +
+      `not line ${String(last + 1)}: ` +
+      `${nextText}`,
   };
 }
 
@@ -140,10 +150,12 @@ if (import.meta.main) {
     lines += outcome.lines;
     if (outcome.accepted) accepted += 1;
     process.stdout.write(
-      `seed ${String(seed)}: ${outcome.accepted ? "accepted" : "REJECTED"}, ${String(outcome.lines)} lines; ${outcome.detail}\n`,
+      `seed ${String(seed)}: ${outcome.accepted ? "accepted" : "REJECTED"}, ` +
+        `${String(outcome.lines)} lines; ${outcome.detail}\n`,
     );
   }
   process.stdout.write(
-    `trace validation: ${String(seeds)} traces, ${String(lines)} lines, ${String(accepted)} accepted, ${String(seeds - accepted)} rejected, ${String(Date.now() - started)} ms\n`,
+    `trace validation: ${String(seeds)} traces, ${String(lines)} lines, ${String(accepted)} ` +
+      `accepted, ${String(seeds - accepted)} rejected, ${String(Date.now() - started)} ms\n`,
   );
 }

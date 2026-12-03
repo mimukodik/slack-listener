@@ -337,7 +337,8 @@ function readPage(
       threads.push(thread.value);
     const ts = decodeTs(raw);
     skipped.push(
-      `${ts._tag === "Some" ? `message ${ts.value.ts}` : "a message"} in ${method} that ${describeIssue(message.failure)}`,
+      `${ts._tag === "Some" ? `message ${ts.value.ts}` : "a message"} in ${method} that ` +
+        `${describeIssue(message.failure)}`,
     );
   }
   return { messages: read, threads, skipped };

@@ -59,7 +59,9 @@ export async function replayPath(
   return {
     ...base,
     ok: failure.startsWith(expected),
-    detail: `${path.bug} (${String(path.rule)}) must fail at step ${String(path.failAt)}; ${at}: ${failure}`,
+    detail:
+      `${path.bug} (${String(path.rule)}) must fail at step ${String(path.failAt)}; ${at}: ` +
+      `${failure}`,
   };
 }
 
@@ -82,7 +84,9 @@ if (import.meta.main) {
   for (const each of bad.slice(0, 10))
     process.stdout.write(`failed: ${each.id}: ${each.detail.slice(0, 400)}\n`);
   process.stdout.write(
-    `hub replay: ${String(paths.length)} paths (${String(bugs.length)} planted bugs), ${String(steps)} steps, ${String(bad.length)} failures, ${String(Date.now() - started)} ms\n`,
+    `hub replay: ${String(paths.length)} paths (${String(bugs.length)} planted bugs), ` +
+      `${String(steps)} steps, ${String(bad.length)} failures, ${String(Date.now() - started)} ` +
+      `ms\n`,
   );
   process.exitCode = bad.length === 0 ? 0 : 1;
 }

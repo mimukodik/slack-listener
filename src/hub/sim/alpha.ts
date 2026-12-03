@@ -254,7 +254,8 @@ export function compactOf(alpha: Alpha): CompactAlpha {
         const entry = alpha.memo[slot];
         return entry === undefined
           ? slot
-          : `${slot} ${entry.inp.op} ${String(entry.inp.t)} ${entry.inp.arg} ${entry.ans.code} ${String(entry.ans.t)}`;
+          : `${slot} ${entry.inp.op} ${String(entry.inp.t)} ${entry.inp.arg} ${entry.ans.code} ` +
+              `${String(entry.ans.t)}`;
       }),
   };
 }
@@ -360,18 +361,22 @@ export function tlaOf(alpha: Alpha): string {
   const inp = (each: ModelInput): string =>
     `[op |-> ${str(each.op)}, t |-> ${String(each.t)}, arg |-> ${value(each.arg)}]`;
   const { task } = alpha;
-  const taskText = `<<[st |-> ${str(task.st)}, creator |-> ${task.creator}, holder |-> ${task.holder}, left |-> ${String(task.left)}, waitOn |-> ${task.waitOn}]>>`;
+  const taskText =
+    `<<[st |-> ${str(task.st)}, creator |-> ${task.creator}, holder |-> ` +
+    `${task.holder}, left |-> ${String(task.left)}, waitOn |-> ${task.waitOn}]>>`;
   const log = alpha.log
     .map(
       (event) =>
-        `[t |-> ${String(event.t)}, kind |-> ${str(event.kind)}, actor |-> ${event.actor}, key |-> ${event.key}, arg |-> ${event.arg}, to |-> ${str(event.to)}]`,
+        `[t |-> ${String(event.t)}, kind |-> ${str(event.kind)}, actor |-> ${event.actor}, key ` +
+        `|-> ${event.key}, arg |-> ${event.arg}, to |-> ${str(event.to)}]`,
     )
     .join(", ");
   const slot = (p: string, k: string): string => {
     const entry = alpha.memo[`${p} ${k}`];
     return entry === undefined
       ? "Nil"
-      : `[inp |-> ${inp(entry.inp)}, ans |-> [code |-> ${str(entry.ans.code)}, t |-> ${String(entry.ans.t)}]]`;
+      : `[inp |-> ${inp(entry.inp)}, ans |-> [code |-> ${str(entry.ans.code)}, t |-> ` +
+          `${String(entry.ans.t)}]]`;
   };
   const memo = (["p1", "p2"] as const)
     .map((p) => `${p} :> (k1 :> ${slot(p, "k1")} @@ k2 :> ${slot(p, "k2")})`)

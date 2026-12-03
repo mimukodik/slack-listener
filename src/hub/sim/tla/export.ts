@@ -513,7 +513,8 @@ async function main(): Promise<void> {
   }
   writeFileSync(outFile, `${lines2.join("\n")}\n`);
   process.stderr.write(
-    `classes ${chosen.size}, paths ${kept.length} (of ${paths.length}), bugs ${bugLogs.length}, ${Date.now() - started} ms\n`,
+    `classes ${chosen.size}, paths ${kept.length} (of ${paths.length}), bugs ${bugLogs.length}, ` +
+      `${Date.now() - started} ms\n`,
   );
 }
 
