@@ -611,21 +611,8 @@ class Driver {
           ]),
           waitingOn: hubPrincipals[this.pick(callers)] ?? "",
         };
-      case "taskAnswer": {
-        const waiting = [...this.model.tasks.values()].filter(
-          (task) => task.input !== null,
-        );
-        const task =
-          waiting.length > 0 && this.chance(85)
-            ? this.pick(waiting)
-            : undefined;
-        const options = task?.input?.options ?? ["yes"];
-        return {
-          requestKey,
-          taskId: task?.id ?? this.target(bearer, () => false),
-          option: this.chance(85) ? this.pick(options) : "nope",
-        };
-      }
+      case "taskAnswer":
+        return this.answerInput(requestKey, bearer);
       case "taskAmend":
         return {
           requestKey,
@@ -648,24 +635,41 @@ class Driver {
         return { requestKey, taskId: holder(), reason: "red ci" };
       case "taskGet":
         return { taskId: this.target(bearer, () => false) };
-      case "taskWaiting": {
-        const waited = [...this.model.tasks.values()].flatMap((task) =>
-          task.input === null ? [] : [task.input.waitingOn],
-        );
-        return {
-          principal:
-            waited.length > 0 && this.chance(70)
-              ? this.pick(waited)
-              : (hubPrincipals[this.pick(callers)] ?? ""),
-          limit: this.pick([1, 5, 200]),
-        };
-      }
+      case "taskWaiting":
+        return this.waitingInput();
       default:
         return {
           after: this.int(this.model.events.length + 2),
           limit: this.pick([1, 5, 200]),
         };
     }
+  }
+
+  private answerInput(requestKey: string, bearer: string): Input {
+    const waiting = [...this.model.tasks.values()].filter(
+      (task) => task.input !== null,
+    );
+    const task =
+      waiting.length > 0 && this.chance(85) ? this.pick(waiting) : undefined;
+    const options = task?.input?.options ?? ["yes"];
+    return {
+      requestKey,
+      taskId: task?.id ?? this.target(bearer, () => false),
+      option: this.chance(85) ? this.pick(options) : "nope",
+    };
+  }
+
+  private waitingInput(): Input {
+    const waited = [...this.model.tasks.values()].flatMap((task) =>
+      task.input === null ? [] : [task.input.waitingOn],
+    );
+    return {
+      principal:
+        waited.length > 0 && this.chance(70)
+          ? this.pick(waited)
+          : (hubPrincipals[this.pick(callers)] ?? ""),
+      limit: this.pick([1, 5, 200]),
+    };
   }
 
   // The bearer a call to answer comes from: mostly the principal waited on.
@@ -705,89 +709,114 @@ class Disk {
   }
 }
 
-export async function runHubSimulation(options: {
+type HubRunOptions = {
   readonly seed: number;
   readonly steps: number;
   // A fixed or bounded mode: answers come at once, no timer crashes, and
   // the mode's crashes and lost answers instead of seeded ones.
   readonly mode?: Mode;
-}): Promise<HubResult> {
-  const runtime = new SimRuntime(options.seed, [], startMs, false);
-  const driver = new Driver(runtime, options.steps, options.mode);
-  const moded = options.mode !== undefined;
-  const disk = new Disk();
+};
+
+// One simulated run: the runtime, the driver and the cells the process, its
+// crashes and its restarts share.
+class HubRun {
+  private readonly steps: number;
+  private readonly runtime: SimRuntime;
+  private readonly driver: Driver;
+  private readonly moded: boolean;
+  private readonly disk = new Disk();
   // Connections live in the world's scope: a crashed process abandons its
   // own, and they close only when the run ends.
-  const connections = Effect.runSync(Scope.make());
-  const state = { file: disk.fresh(), crashing: false };
+  private readonly connections = Effect.runSync(Scope.make());
+  private readonly state: { file: string; crashing: boolean };
 
-  const restart = (where: CrashPoint) => {
+  constructor(options: HubRunOptions) {
+    this.steps = options.steps;
+    this.runtime = new SimRuntime(options.seed, [], startMs, false);
+    this.driver = new Driver(this.runtime, options.steps, options.mode);
+    this.moded = options.mode !== undefined;
+    this.state = { file: this.disk.fresh(), crashing: false };
+  }
+
+  private restart(where: CrashPoint): void {
+    const { runtime, driver, disk, state } = this;
     runtime.crash();
     driver.crashed(where);
     state.file = disk.copy(state.file);
-    runtime.at(0, () => runtime.start(processOn(state.file, true)), "world");
-  };
-
-  const crashTimer = () => {
-    if (moded || !driver.crashable) return;
     runtime.at(
-      runtime.choices.int(options.steps * 150) + 1,
+      0,
+      () => runtime.start(this.processOn(state.file, true)),
+      "world",
+    );
+  }
+
+  private crashTimer(): void {
+    const { runtime, driver, state } = this;
+    if (this.moded || !driver.crashable) return;
+    runtime.at(
+      runtime.choices.int(this.steps * 150) + 1,
       () => {
         if (!driver.crashable || state.crashing) return;
-        restart("timer");
-        crashTimer();
+        this.restart("timer");
+        this.crashTimer();
       },
       "world",
     );
-  };
+  }
 
   // The process's SQL client, with a seeded crash before any statement the
   // store runs; BEGIN and COMMIT belong to the client and are not hooked.
-  const crashing = Layer.effect(SqlClient.SqlClient)(
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      // The statement's fiber stops here for good, and the crash itself is
-      // a world timer due at once: a fiber may run inside the host's drain,
-      // where a crash would let the rest of the drain schedule timers for
-      // the dead process. Until the timer fires nothing else writes: the
-      // fiber holds the connection.
-      const point = Effect.withFiber((fiber) => {
-        const open = Context.getOrUndefined(
-          fiber.context,
-          sql.transactionService,
-        );
-        if (
-          !driver.crashable ||
-          state.crashing ||
-          !driver.crashHere(open !== undefined)
-        )
-          return Effect.void;
-        state.crashing = true;
-        runtime.at(
-          0,
-          () => {
-            state.crashing = false;
-            restart(open === undefined ? "statement" : "transaction");
+  private crashingLayer() {
+    const { runtime, driver, state } = this;
+    const restart = (where: CrashPoint): void => {
+      this.restart(where);
+    };
+    return Layer.effect(SqlClient.SqlClient)(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        // The statement's fiber stops here for good, and the crash itself is
+        // a world timer due at once: a fiber may run inside the host's drain,
+        // where a crash would let the rest of the drain schedule timers for
+        // the dead process. Until the timer fires nothing else writes: the
+        // fiber holds the connection.
+        const point = Effect.withFiber((fiber) => {
+          const open = Context.getOrUndefined(
+            fiber.context,
+            sql.transactionService,
+          );
+          if (
+            !driver.crashable ||
+            state.crashing ||
+            !driver.crashHere(open !== undefined)
+          )
+            return Effect.void;
+          state.crashing = true;
+          runtime.at(
+            0,
+            () => {
+              state.crashing = false;
+              restart(open === undefined ? "statement" : "transaction");
+            },
+            "world",
+          );
+          return Effect.never;
+        });
+        return new Proxy(sql, {
+          apply: (target, self, args: unknown[]) => {
+            // A tagged template is a statement, an Effect on the client's own
+            // connection; anything else (an identifier, a fragment) passes.
+            const statement: unknown = Reflect.apply(target, self, args);
+            const template = Array.isArray(args[0]) && "raw" in args[0];
+            return template && isStatement(statement)
+              ? Effect.andThen(point, statement)
+              : statement;
           },
-          "world",
-        );
-        return Effect.never;
-      });
-      return new Proxy(sql, {
-        apply: (target, self, args: unknown[]) => {
-          // A tagged template is a statement, an Effect on the client's own
-          // connection; anything else (an identifier, a fragment) passes.
-          const statement: unknown = Reflect.apply(target, self, args);
-          const template = Array.isArray(args[0]) && "raw" in args[0];
-          return template && isStatement(statement)
-            ? Effect.andThen(point, statement)
-            : statement;
-        },
-      });
-    }),
-  );
+        });
+      }),
+    );
+  }
 
-  const storesOn = (file: string) => {
+  private storesOn(file: string) {
     const client = SqliteClient.layer({ filename: file });
     // The checker reads through a store of its own, which never crashes.
     const checker = Layer.effect(CheckerStore)(
@@ -795,13 +824,18 @@ export async function runHubSimulation(options: {
         return yield* TaskStore;
       }),
     ).pipe(Layer.provide(storeLayer));
-    return Layer.merge(storeLayer.pipe(Layer.provide(crashing)), checker).pipe(
-      Layer.provide(client),
-    );
-  };
+    return Layer.merge(
+      storeLayer.pipe(Layer.provide(this.crashingLayer())),
+      checker,
+    ).pipe(Layer.provide(client));
+  }
 
-  const processOn = (file: string, again: boolean) =>
-    Effect.gen(function* () {
+  private processOn(file: string, again: boolean) {
+    const { connections } = this;
+    const storesOn = (on: string) => this.storesOn(on);
+    const body = (store: Context.Context<CheckerStore | TaskStore>) =>
+      this.processBody(store, again);
+    return Effect.gen(function* () {
       // SimRuntime runs a process's first turn inside start, before it knows
       // the process; nothing that may crash runs in it.
       yield* Effect.yieldNow;
@@ -809,77 +843,95 @@ export async function runHubSimulation(options: {
         storesOn(file),
         connections,
       ).pipe(Effect.orDie);
-      const checker = Context.get(store, CheckerStore);
-      yield* Effect.scoped(
-        Effect.gen(function* () {
-          const { snapshot } = checker;
-          const { actions } = yield* hubActionsOver.pipe(
-            Effect.provideContext(store),
-          );
-          const world = yield* makeWorld(actions, {
-            answer: (respond) => {
-              runtime.at(
-                moded ? 0 : runtime.choices.int(answerMsMax + 1),
-                respond,
-              );
-            },
-          });
-          if (again) driver.restarted(yield* snapshot);
-          else if (moded) driver.started(yield* snapshot);
-          for (;;) {
-            const step = driver.next();
-            if (step === undefined) return;
-            if ("waitMs" in step) {
-              yield* Effect.sleep(step.waitMs);
-              if (moded) driver.waited(step.waitMs, yield* snapshot);
-              continue;
-            }
-            const observation = yield* world.call(step.call);
-            if (driver.loseReply()) {
-              // The process dies with the answer committed and undelivered.
-              state.crashing = true;
-              runtime.at(
-                0,
-                () => {
-                  state.crashing = false;
-                  restart("reply");
-                },
-                "world",
-              );
-              return yield* Effect.never;
-            }
-            driver.answered(observation, yield* snapshot);
-          }
-        }),
-      );
+      yield* Effect.scoped(body(store));
     }).pipe(Effect.provide(hubPlatformLayer));
-
-  try {
-    const { value, tripped } = await withTripwire(async () => {
-      runtime.start(processOn(state.file, false));
-      crashTimer();
-      return runtime.run(
-        { stepsMax: 5_000_000, timeMsMax: startMs + 86_400_000 },
-        host,
-      );
-    });
-    const failure =
-      tripped.length > 0
-        ? `a real ${tripped[0]?.name ?? "timer"} ran`
-        : (driver.failure ??
-          (value.kind !== "done"
-            ? `the run ended ${value.kind}`
-            : Exit.isFailure(value.exit)
-              ? `the process failed: ${String(value.exit.cause)}`
-              : null));
-    return {
-      ok: failure === null,
-      failure,
-      coverage: driver.coverage,
-      entries: runtime.entries,
-    };
-  } finally {
-    Effect.runSync(Scope.close(connections, Exit.void));
-    disk.remove();
   }
+
+  // The process's life on one set of stores: its world, then the driver's
+  // steps until it ends or its answer is lost.
+  private processBody(
+    store: Context.Context<CheckerStore | TaskStore>,
+    again: boolean,
+  ) {
+    const { runtime, driver, state, moded } = this;
+    const restart = (where: CrashPoint): void => {
+      this.restart(where);
+    };
+    return Effect.gen(function* () {
+      const checker = Context.get(store, CheckerStore);
+      const { snapshot } = checker;
+      const { actions } = yield* hubActionsOver.pipe(
+        Effect.provideContext(store),
+      );
+      const world = yield* makeWorld(actions, {
+        answer: (respond) => {
+          runtime.at(moded ? 0 : runtime.choices.int(answerMsMax + 1), respond);
+        },
+      });
+      if (again) driver.restarted(yield* snapshot);
+      else if (moded) driver.started(yield* snapshot);
+      for (;;) {
+        const step = driver.next();
+        if (step === undefined) return;
+        if ("waitMs" in step) {
+          yield* Effect.sleep(step.waitMs);
+          if (moded) driver.waited(step.waitMs, yield* snapshot);
+          continue;
+        }
+        const observation = yield* world.call(step.call);
+        if (driver.loseReply()) {
+          // The process dies with the answer committed and undelivered.
+          state.crashing = true;
+          runtime.at(
+            0,
+            () => {
+              state.crashing = false;
+              restart("reply");
+            },
+            "world",
+          );
+          return yield* Effect.never;
+        }
+        driver.answered(observation, yield* snapshot);
+      }
+    });
+  }
+
+  async run(): Promise<HubResult> {
+    const { runtime, driver, state } = this;
+    try {
+      const { value, tripped } = await withTripwire(async () => {
+        runtime.start(this.processOn(state.file, false));
+        this.crashTimer();
+        return runtime.run(
+          { stepsMax: 5_000_000, timeMsMax: startMs + 86_400_000 },
+          host,
+        );
+      });
+      const failure =
+        tripped.length > 0
+          ? `a real ${tripped[0]?.name ?? "timer"} ran`
+          : (driver.failure ??
+            (value.kind !== "done"
+              ? `the run ended ${value.kind}`
+              : Exit.isFailure(value.exit)
+                ? `the process failed: ${String(value.exit.cause)}`
+                : null));
+      return {
+        ok: failure === null,
+        failure,
+        coverage: driver.coverage,
+        entries: runtime.entries,
+      };
+    } finally {
+      Effect.runSync(Scope.close(this.connections, Exit.void));
+      this.disk.remove();
+    }
+  }
+}
+
+export async function runHubSimulation(
+  options: HubRunOptions,
+): Promise<HubResult> {
+  return new HubRun(options).run();
 }
