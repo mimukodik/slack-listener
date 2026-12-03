@@ -1,6 +1,6 @@
 import { Data, Effect, Schema } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
-import type { HttpClientError } from "effect/http";
+import type { HttpClientError, HttpClientResponse } from "effect/http";
 
 import { describeIssue } from "./decode.ts";
 import {
@@ -76,6 +76,25 @@ export interface CatchUpPage {
   readonly skipped: string[];
 }
 
+// The status checks of one call: 429 and any non-2xx fail, else the JSON.
+function answerJson(
+  method: string,
+  response: HttpClientResponse.HttpClientResponse,
+): Effect.Effect<unknown, SlackApiError | HttpClientError.HttpClientError> {
+  if (response.status === 429)
+    return Effect.fail(
+      new SlackApiError({
+        method,
+        reason: `rate limited, retry after ${response.headers["retry-after"] ?? "?"} s`,
+      }),
+    );
+  if (response.status < 200 || response.status > 299)
+    return Effect.fail(
+      new SlackApiError({ method, reason: `HTTP ${response.status}` }),
+    );
+  return response.json;
+}
+
 // The Slack Web API over Effect's HttpClient: production provides a client on
 // the real fetch, the simulator one on its fake (world-through-services).
 export class SlackApi {
@@ -119,27 +138,7 @@ export class SlackApi {
       HttpClientRequest.bodyUrlParams(params),
     );
     return this.http.execute(request).pipe(
-      Effect.flatMap(
-        (
-          response,
-        ): Effect.Effect<
-          unknown,
-          SlackApiError | HttpClientError.HttpClientError
-        > => {
-          if (response.status === 429)
-            return Effect.fail(
-              new SlackApiError({
-                method,
-                reason: `rate limited, retry after ${response.headers["retry-after"] ?? "?"} s`,
-              }),
-            );
-          if (response.status < 200 || response.status > 299)
-            return Effect.fail(
-              new SlackApiError({ method, reason: `HTTP ${response.status}` }),
-            );
-          return response.json;
-        },
-      ),
+      Effect.flatMap((response) => answerJson(method, response)),
       Effect.mapError((error) =>
         error._tag === "SlackApiError"
           ? error

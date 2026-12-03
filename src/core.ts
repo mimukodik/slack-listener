@@ -722,6 +722,8 @@ export function step(state: State, event: CoreEvent, now: number): StepResult {
   return { state: next, effects };
 }
 
+type EventOf<T extends CoreEvent["type"]> = Extract<CoreEvent, { type: T }>;
+
 function reduce(
   state: State,
   event: CoreEvent,
@@ -729,205 +731,290 @@ function reduce(
   effects: CoreEffect[],
 ): State {
   switch (event.type) {
-    case "started": {
-      assert(state.connection === "stopped", "started twice");
-      const saved = event.saved;
-      let next: State = saved
-        ? {
-            ...state,
-            caughtUpUntilMs: saved.caughtUpUntilMs,
-            floorMs: saved.floorMs,
-            claimed: { ...saved.claimed },
-            queue: saved.inflight
-              ? [{ ...saved.inflight, possibleDuplicate: true }, ...saved.queue]
-              : [...saved.queue],
-            held: [...saved.held],
-            reactions: [...saved.reactions],
-            reacted: { ...saved.reacted },
-            handled: { ...saved.handled },
-            answered: { ...saved.answered },
-            marked: { ...saved.marked },
-          }
-        : { ...state, caughtUpUntilMs: now, floorMs: now };
-      next = connect(next, now, effects);
-      effects.push({
-        type: "set_timer",
-        name: "tick",
-        atMs: now + state.config.tickMs,
-      });
-      effects.push({ type: "save", saved: snapshot(next) });
-      return pump(next, effects);
-    }
-    case "connected": {
-      if (
-        event.generation !== state.generation ||
-        state.connection !== "connecting"
-      )
-        return state;
-      return { ...state, connection: "open" };
-    }
+    case "started":
+      return onStarted(state, event, now, effects);
+    case "connected":
+      return onConnected(state, event);
     case "connect_failed":
-    case "closed": {
-      if (event.generation !== state.generation) return state;
-      if (state.connection !== "connecting" && state.connection !== "open")
-        return state;
-      effects.push({
-        type: "log",
-        message: `slack connection ${event.type}: ${event.reason}`,
-      });
-      return scheduleReconnect(state, effects);
-    }
-    case "hello": {
-      if (event.generation !== state.generation || state.connection !== "open")
-        return state;
-      const alive = { ...state, lastFrameMs: now };
-      if (state.live || state.catchUp !== null) return alive;
-      return startCatchUp(alive, now, effects);
-    }
-    case "envelope": {
-      if (event.generation !== state.generation || state.connection !== "open")
-        return state;
-      if (event.message === null) {
-        effects.push({
-          type: "ack",
-          generation: event.generation,
-          envelopeId: event.envelopeId,
-        });
-        return { ...state, lastFrameMs: now };
-      }
-      const next = {
-        ...state,
-        lastFrameMs: now,
-        held: [...state.held, { message: event.message, arrivedAtMs: now }],
-      };
-      effects.push({ type: "save", saved: snapshot(next) });
-      effects.push({
-        type: "ack",
-        generation: event.generation,
-        envelopeId: event.envelopeId,
-      });
-      if (state.live && state.held.length === 0) {
-        effects.push({
-          type: "set_timer",
-          name: "release",
-          atMs: now + state.config.holdMs,
-        });
-      }
-      return next;
-    }
-    case "history_loaded": {
-      const catchUp = state.catchUp;
-      if (catchUp === null || event.catchUpId !== catchUp.id) return state;
-      const lowerBound = catchUpLowerBound(state, now);
-      const items = [...catchUp.items];
-      let pending = catchUp.pending - 1;
-      const threads: ThreadStub[] = [...(event.threads ?? [])];
-      for (const message of event.messages) {
-        const withChannel = { ...message, channel: state.config.channel };
-        if (inWindow(withChannel, lowerBound)) items.push(withChannel);
-        threads.push(message);
-      }
-      for (const thread of threads) {
-        const latest = thread.latest_reply;
-        if (
-          latest !== undefined &&
-          (thread.reply_count ?? 0) > 0 &&
-          tsToMs(latest) >= lowerBound
-        ) {
-          effects.push({
-            type: "fetch_replies",
-            catchUpId: catchUp.id,
-            threadTs: thread.ts,
-            oldestMs: lowerBound,
-          });
-          pending += 1;
-        }
-      }
-      return finishCatchUp(
-        { ...state, catchUp: { ...catchUp, items, pending } },
-        now,
-        effects,
-      );
-    }
-    case "replies_loaded": {
-      const catchUp = state.catchUp;
-      if (catchUp === null || event.catchUpId !== catchUp.id) return state;
-      const lowerBound = catchUpLowerBound(state, now);
-      const items = [...catchUp.items];
-      for (const message of event.messages) {
-        if (message.ts === event.threadTs) continue;
-        const withChannel = { ...message, channel: state.config.channel };
-        if (inWindow(withChannel, lowerBound)) items.push(withChannel);
-      }
-      const pending = catchUp.pending - 1;
-      return finishCatchUp(
-        { ...state, catchUp: { ...catchUp, items, pending } },
-        now,
-        effects,
-      );
-    }
-    case "fetch_failed": {
-      const catchUp = state.catchUp;
-      if (catchUp === null || event.catchUpId !== catchUp.id) return state;
-      effects.push({
-        type: "log",
-        message: `catch-up failed: ${event.reason}`,
-      });
-      effects.push({
-        type: "back_off",
-        backoff: "connection",
-        timer: "catch_up",
-      });
-      return { ...state, catchUp: null };
-    }
-    case "delivered": {
-      if (state.inflight?.key !== event.key) return state;
-      const next = reactTo({ ...state, inflight: null }, state.inflight);
-      effects.push({ type: "reset_backoff", backoff: "delivery" });
-      effects.push({ type: "save", saved: snapshot(next) });
-      return pump(next, effects);
-    }
-    case "deliver_failed": {
-      if (state.inflight?.key !== event.key) return state;
-      effects.push({
-        type: "log",
-        message: `delivery failed: ${event.reason}`,
-      });
-      effects.push({ type: "back_off", backoff: "delivery", timer: "sink" });
-      return state;
-    }
-    case "reaction_done": {
-      const [head, ...rest] = state.reactions;
-      if (
-        !state.reactionInflight ||
-        head?.action !== event.reaction.action ||
-        head.mark !== event.reaction.mark ||
-        head.ts !== event.reaction.ts
-      )
-        return state;
-      return {
-        ...state,
-        reactions: afterReaction(head, event.outcome, rest, effects),
-        reactionInflight: false,
-      };
-    }
-    case "marked_done": {
-      // A mark exists nowhere else, so it is saved before the session hears
-      // it was taken; an answer can be read again from Slack by catch-up, a
-      // mark cannot.
-      const next = markDone(state, event.ts, effects);
-      if (next.marked !== state.marked)
-        effects.push({ type: "save", saved: snapshot(next) });
-      effects.push({
-        type: "mark_answer",
-        ts: event.ts,
-        taken: next.marked[event.ts] !== undefined,
-      });
-      return next;
-    }
+    case "closed":
+      return onConnectionEnded(state, event, effects);
+    case "hello":
+      return onHello(state, event, now, effects);
+    case "envelope":
+      return onEnvelope(state, event, now, effects);
+    case "history_loaded":
+      return onHistoryLoaded(state, event, now, effects);
+    case "replies_loaded":
+      return onRepliesLoaded(state, event, now, effects);
+    case "fetch_failed":
+      return onFetchFailed(state, event, effects);
+    case "delivered":
+      return onDelivered(state, event, effects);
+    case "deliver_failed":
+      return onDeliverFailed(state, event, effects);
+    case "reaction_done":
+      return onReactionDone(state, event, effects);
+    case "marked_done":
+      return onMarkedDone(state, event, effects);
     case "timer":
       return onTimer(state, event.name, now, effects);
   }
+}
+
+function onStarted(
+  state: State,
+  event: EventOf<"started">,
+  now: number,
+  effects: CoreEffect[],
+): State {
+  assert(state.connection === "stopped", "started twice");
+  const saved = event.saved;
+  let next: State = saved
+    ? {
+        ...state,
+        caughtUpUntilMs: saved.caughtUpUntilMs,
+        floorMs: saved.floorMs,
+        claimed: { ...saved.claimed },
+        queue: saved.inflight
+          ? [{ ...saved.inflight, possibleDuplicate: true }, ...saved.queue]
+          : [...saved.queue],
+        held: [...saved.held],
+        reactions: [...saved.reactions],
+        reacted: { ...saved.reacted },
+        handled: { ...saved.handled },
+        answered: { ...saved.answered },
+        marked: { ...saved.marked },
+      }
+    : { ...state, caughtUpUntilMs: now, floorMs: now };
+  next = connect(next, now, effects);
+  effects.push({
+    type: "set_timer",
+    name: "tick",
+    atMs: now + state.config.tickMs,
+  });
+  effects.push({ type: "save", saved: snapshot(next) });
+  return pump(next, effects);
+}
+
+function onConnected(state: State, event: EventOf<"connected">): State {
+  if (
+    event.generation !== state.generation ||
+    state.connection !== "connecting"
+  )
+    return state;
+  return { ...state, connection: "open" };
+}
+
+function onConnectionEnded(
+  state: State,
+  event: EventOf<"connect_failed" | "closed">,
+  effects: CoreEffect[],
+): State {
+  if (event.generation !== state.generation) return state;
+  if (state.connection !== "connecting" && state.connection !== "open")
+    return state;
+  effects.push({
+    type: "log",
+    message: `slack connection ${event.type}: ${event.reason}`,
+  });
+  return scheduleReconnect(state, effects);
+}
+
+function onHello(
+  state: State,
+  event: EventOf<"hello">,
+  now: number,
+  effects: CoreEffect[],
+): State {
+  if (event.generation !== state.generation || state.connection !== "open")
+    return state;
+  const alive = { ...state, lastFrameMs: now };
+  if (state.live || state.catchUp !== null) return alive;
+  return startCatchUp(alive, now, effects);
+}
+
+function onEnvelope(
+  state: State,
+  event: EventOf<"envelope">,
+  now: number,
+  effects: CoreEffect[],
+): State {
+  if (event.generation !== state.generation || state.connection !== "open")
+    return state;
+  if (event.message === null) {
+    effects.push({
+      type: "ack",
+      generation: event.generation,
+      envelopeId: event.envelopeId,
+    });
+    return { ...state, lastFrameMs: now };
+  }
+  const next = {
+    ...state,
+    lastFrameMs: now,
+    held: [...state.held, { message: event.message, arrivedAtMs: now }],
+  };
+  effects.push({ type: "save", saved: snapshot(next) });
+  effects.push({
+    type: "ack",
+    generation: event.generation,
+    envelopeId: event.envelopeId,
+  });
+  if (state.live && state.held.length === 0) {
+    effects.push({
+      type: "set_timer",
+      name: "release",
+      atMs: now + state.config.holdMs,
+    });
+  }
+  return next;
+}
+
+function onHistoryLoaded(
+  state: State,
+  event: EventOf<"history_loaded">,
+  now: number,
+  effects: CoreEffect[],
+): State {
+  const catchUp = state.catchUp;
+  if (catchUp === null || event.catchUpId !== catchUp.id) return state;
+  const lowerBound = catchUpLowerBound(state, now);
+  const items = [...catchUp.items];
+  let pending = catchUp.pending - 1;
+  const threads: ThreadStub[] = [...(event.threads ?? [])];
+  for (const message of event.messages) {
+    const withChannel = { ...message, channel: state.config.channel };
+    if (inWindow(withChannel, lowerBound)) items.push(withChannel);
+    threads.push(message);
+  }
+  for (const thread of threads) {
+    const latest = thread.latest_reply;
+    if (
+      latest !== undefined &&
+      (thread.reply_count ?? 0) > 0 &&
+      tsToMs(latest) >= lowerBound
+    ) {
+      effects.push({
+        type: "fetch_replies",
+        catchUpId: catchUp.id,
+        threadTs: thread.ts,
+        oldestMs: lowerBound,
+      });
+      pending += 1;
+    }
+  }
+  return finishCatchUp(
+    { ...state, catchUp: { ...catchUp, items, pending } },
+    now,
+    effects,
+  );
+}
+
+function onRepliesLoaded(
+  state: State,
+  event: EventOf<"replies_loaded">,
+  now: number,
+  effects: CoreEffect[],
+): State {
+  const catchUp = state.catchUp;
+  if (catchUp === null || event.catchUpId !== catchUp.id) return state;
+  const lowerBound = catchUpLowerBound(state, now);
+  const items = [...catchUp.items];
+  for (const message of event.messages) {
+    if (message.ts === event.threadTs) continue;
+    const withChannel = { ...message, channel: state.config.channel };
+    if (inWindow(withChannel, lowerBound)) items.push(withChannel);
+  }
+  const pending = catchUp.pending - 1;
+  return finishCatchUp(
+    { ...state, catchUp: { ...catchUp, items, pending } },
+    now,
+    effects,
+  );
+}
+
+function onFetchFailed(
+  state: State,
+  event: EventOf<"fetch_failed">,
+  effects: CoreEffect[],
+): State {
+  const catchUp = state.catchUp;
+  if (catchUp === null || event.catchUpId !== catchUp.id) return state;
+  effects.push({
+    type: "log",
+    message: `catch-up failed: ${event.reason}`,
+  });
+  effects.push({
+    type: "back_off",
+    backoff: "connection",
+    timer: "catch_up",
+  });
+  return { ...state, catchUp: null };
+}
+
+function onDelivered(
+  state: State,
+  event: EventOf<"delivered">,
+  effects: CoreEffect[],
+): State {
+  if (state.inflight?.key !== event.key) return state;
+  const next = reactTo({ ...state, inflight: null }, state.inflight);
+  effects.push({ type: "reset_backoff", backoff: "delivery" });
+  effects.push({ type: "save", saved: snapshot(next) });
+  return pump(next, effects);
+}
+
+function onDeliverFailed(
+  state: State,
+  event: EventOf<"deliver_failed">,
+  effects: CoreEffect[],
+): State {
+  if (state.inflight?.key !== event.key) return state;
+  effects.push({
+    type: "log",
+    message: `delivery failed: ${event.reason}`,
+  });
+  effects.push({ type: "back_off", backoff: "delivery", timer: "sink" });
+  return state;
+}
+
+function onReactionDone(
+  state: State,
+  event: EventOf<"reaction_done">,
+  effects: CoreEffect[],
+): State {
+  const [head, ...rest] = state.reactions;
+  if (
+    !state.reactionInflight ||
+    head?.action !== event.reaction.action ||
+    head.mark !== event.reaction.mark ||
+    head.ts !== event.reaction.ts
+  )
+    return state;
+  return {
+    ...state,
+    reactions: afterReaction(head, event.outcome, rest, effects),
+    reactionInflight: false,
+  };
+}
+
+function onMarkedDone(
+  state: State,
+  event: EventOf<"marked_done">,
+  effects: CoreEffect[],
+): State {
+  // A mark exists nowhere else, so it is saved before the session hears
+  // it was taken; an answer can be read again from Slack by catch-up, a
+  // mark cannot.
+  const next = markDone(state, event.ts, effects);
+  if (next.marked !== state.marked)
+    effects.push({ type: "save", saved: snapshot(next) });
+  effects.push({
+    type: "mark_answer",
+    ts: event.ts,
+    taken: next.marked[event.ts] !== undefined,
+  });
+  return next;
 }
 
 function onTimer(

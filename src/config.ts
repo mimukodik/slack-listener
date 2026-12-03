@@ -58,7 +58,10 @@ function expandHome(path: string): string {
   return path.startsWith("~/") ? join(homedir(), path.slice(2)) : path;
 }
 
-export function parseConfig(text: string, sourcePath: string): ListenerConfig {
+function parseJsonObject(
+  text: string,
+  sourcePath: string,
+): Record<string, unknown> {
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -70,7 +73,28 @@ export function parseConfig(text: string, sourcePath: string): ListenerConfig {
   }
   if (!isRecord(raw) || Array.isArray(raw))
     throw new ConfigError("config: expected an object");
-  const record = raw;
+  return raw;
+}
+
+function tokenRefs(record: Record<string, unknown>): [string, string] {
+  const tokens: unknown = record.tokens;
+  if (!isRecord(tokens))
+    throw new ConfigError(
+      'config: "tokens" must hold "bot" and "app" references',
+    );
+  const botTokenRef = stringField(tokens, "bot");
+  const appTokenRef = stringField(tokens, "app");
+  for (const ref of [botTokenRef, appTokenRef]) {
+    if (!ref.startsWith("op://"))
+      throw new ConfigError(
+        "config: token references must be 1Password op:// references, never tokens",
+      );
+  }
+  return [botTokenRef, appTokenRef];
+}
+
+export function parseConfig(text: string, sourcePath: string): ListenerConfig {
+  const record = parseJsonObject(text, sourcePath);
   const channel = stringField(record, "channel");
   if (!/^[CG][A-Z0-9]+$/.test(channel))
     throw new ConfigError(`config: "channel" must be a Slack channel id`);
@@ -94,19 +118,7 @@ export function parseConfig(text: string, sourcePath: string): ListenerConfig {
       ? record.stateDir
       : "~/.local/state/slack-listener",
   );
-  const tokens: unknown = record.tokens;
-  if (!isRecord(tokens))
-    throw new ConfigError(
-      'config: "tokens" must hold "bot" and "app" references',
-    );
-  const botTokenRef = stringField(tokens, "bot");
-  const appTokenRef = stringField(tokens, "app");
-  for (const ref of [botTokenRef, appTokenRef]) {
-    if (!ref.startsWith("op://"))
-      throw new ConfigError(
-        "config: token references must be 1Password op:// references, never tokens",
-      );
-  }
+  const [botTokenRef, appTokenRef] = tokenRefs(record);
   const reaction = emojiName(record, "reaction", "eyes");
   const handledReaction = emojiName(
     record,

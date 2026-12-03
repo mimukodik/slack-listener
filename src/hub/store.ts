@@ -146,181 +146,195 @@ export function canonical(value: unknown): string {
   return JSON.stringify(value);
 }
 
-const makeStore = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient;
-  for (const statement of schema) yield* sql.unsafe(statement);
-
-  const taskRows = (rows: ReadonlyArray<unknown>) =>
-    decodeBodyRows(rows).pipe(
-      Effect.flatMap((decoded) =>
-        Effect.forEach(decoded, ({ body }) =>
-          Schema.decodeEffect(taskJson)(body),
-        ),
+const taskRows = (rows: ReadonlyArray<unknown>) =>
+  decodeBodyRows(rows).pipe(
+    Effect.flatMap((decoded) =>
+      Effect.forEach(decoded, ({ body }) =>
+        Schema.decodeEffect(taskJson)(body),
       ),
-    );
+    ),
+  );
 
-  const eventRows = (rows: ReadonlyArray<unknown>) =>
-    Effect.map(decodeEventRows(rows), (decoded) =>
-      decoded.map((row): Event => ({
-        cursor: row.cursor,
-        taskId: row.task_id,
-        actor: row.actor,
-        at: row.at,
-        change: row.change,
-      })),
-    );
+const eventRows = (rows: ReadonlyArray<unknown>) =>
+  Effect.map(decodeEventRows(rows), (decoded) =>
+    decoded.map((row): Event => ({
+      cursor: row.cursor,
+      taskId: row.task_id,
+      actor: row.actor,
+      at: row.at,
+      change: row.change,
+    })),
+  );
 
-  const findTask = (taskId: string) =>
-    sql`SELECT body FROM hub_tasks WHERE id = ${taskId}`.pipe(
-      Effect.flatMap(taskRows),
-      Effect.map((tasks) => tasks[0]),
-    );
+const findTask = (sql: SqlClient.SqlClient, taskId: string) =>
+  sql`SELECT body FROM hub_tasks WHERE id = ${taskId}`.pipe(
+    Effect.flatMap(taskRows),
+    Effect.map((tasks) => tasks[0]),
+  );
 
-  // Appends the event and moves the task's row to match, in the caller's
-  // transaction. Events never go back in time in cursor order.
-  const append = (event: Event, before: Task | undefined, lastAt: number) =>
-    Effect.gen(function* () {
-      if (event.at < lastAt)
-        return yield* Effect.die(
-          new Error(
-            `hub: event ${event.cursor} at ${event.at} is before the last event's ${lastAt}`,
-          ),
-        );
-      const after = evolve(before, event);
-      yield* sql`INSERT INTO hub_events (cursor, task_id, kind, actor, at, change) VALUES
+// Appends the event and moves the task's row to match, in the caller's
+// transaction. Events never go back in time in cursor order.
+const append = (
+  sql: SqlClient.SqlClient,
+  event: Event,
+  before: Task | undefined,
+  lastAt: number,
+) =>
+  Effect.gen(function* () {
+    if (event.at < lastAt)
+      return yield* Effect.die(
+        new Error(
+          `hub: event ${event.cursor} at ${event.at} is before the last event's ${lastAt}`,
+        ),
+      );
+    const after = evolve(before, event);
+    yield* sql`INSERT INTO hub_events (cursor, task_id, kind, actor, at, change) VALUES
         (${event.cursor}, ${event.taskId}, ${event.change._tag}, ${event.actor}, ${event.at},
         ${Schema.encodeSync(changeJson)(event.change)})`;
-      const body = Schema.encodeSync(taskJson)(after);
-      if (before === undefined)
-        yield* sql`INSERT INTO hub_tasks (id, seq, state, body) VALUES (${after.id},
+    const body = Schema.encodeSync(taskJson)(after);
+    if (before === undefined)
+      yield* sql`INSERT INTO hub_tasks (id, seq, state, body) VALUES (${after.id},
           ${event.cursor}, ${after.state}, ${body})`;
-      else
-        yield* sql`UPDATE hub_tasks SET state = ${after.state}, body = ${body} WHERE id =
+    else
+      yield* sql`UPDATE hub_tasks SET state = ${after.state}, body = ${body} WHERE id =
           ${after.id}`;
-      return { task: after, cursor: event.cursor };
-    });
+    return { task: after, cursor: event.cursor };
+  });
 
-  // The next cursor, and the time of the last event (0 when none).
-  const head =
-    sql`SELECT COALESCE(MAX(cursor), 0) + 1 AS next, (SELECT at FROM hub_events ORDER BY cursor DESC
+// The next cursor, and the time of the last event (0 when none).
+const headOf = (sql: SqlClient.SqlClient) =>
+  sql`SELECT COALESCE(MAX(cursor), 0) + 1 AS next, (SELECT at FROM hub_events ORDER BY cursor DESC
       LIMIT 1) AS lastAt FROM hub_events`.pipe(
-      Effect.flatMap(decodeNextRows),
-      Effect.map((rows) => ({
-        cursor: rows[0]?.next ?? 1,
-        lastAt: rows[0]?.lastAt ?? 0,
-      })),
-    );
+    Effect.flatMap(decodeNextRows),
+    Effect.map((rows) => ({
+      cursor: rows[0]?.next ?? 1,
+      lastAt: rows[0]?.lastAt ?? 0,
+    })),
+  );
 
-  const eventOf = (
-    cursor: number,
-    taskId: string,
-    actor: string,
-    at: number,
-    change: Change,
-  ): Event => ({ cursor, taskId, actor, at, change });
+// What a write needs: the client, and the head query, built once when the
+// store is made.
+type Writer = {
+  readonly sql: SqlClient.SqlClient;
+  readonly head: ReturnType<typeof headOf>;
+};
 
-  // A fresh request, decided and applied.
-  const apply = (principal: string, request: Request, now: number) =>
-    Effect.gen(function* () {
-      const { cursor, lastAt } = yield* head;
-      switch (request._tag) {
-        case "create": {
-          const change = {
-            _tag: "created" as const,
-            title: request.title,
-            labels: request.labels,
-          };
-          const event = eventOf(cursor, `T${cursor}`, principal, now, change);
-          return done(yield* append(event, undefined, lastAt));
-        }
-        case "claim": {
-          const from = transitions.claim.from;
-          const candidates =
-            yield* sql`SELECT body FROM hub_tasks WHERE state IN ${sql.in(from)} ORDER BY seq`.pipe(
-              Effect.flatMap(taskRows),
-            );
-          const task = pickReady(candidates, request.labels, principal, now);
-          if (task === undefined) return done({ task: null, cursor: null });
-          const change = { _tag: "claimed" as const, leaseMs: request.leaseMs };
-          const event = eventOf(cursor, task.id, principal, now, change);
-          return done(yield* append(event, task, lastAt));
-        }
-        case "move": {
-          const task = yield* findTask(request.taskId);
-          if (task === undefined)
-            return refused(
-              new TaskNotFound({
-                message: `no task ${request.taskId}`,
-                taskId: request.taskId,
-              }),
-            );
-          const decided = decide(task, request.command, principal, now);
-          if (Result.isFailure(decided)) return refused(decided.failure);
-          const event = eventOf(
-            cursor,
-            task.id,
-            principal,
-            now,
-            decided.success,
-          );
-          return done(yield* append(event, task, lastAt));
-        }
+const eventOf = (
+  cursor: number,
+  taskId: string,
+  actor: string,
+  at: number,
+  change: Change,
+): Event => ({ cursor, taskId, actor, at, change });
+
+// A fresh request, decided and applied.
+const apply = (
+  { sql, head }: Writer,
+  principal: string,
+  request: Request,
+  now: number,
+) =>
+  Effect.gen(function* () {
+    const { cursor, lastAt } = yield* head;
+    switch (request._tag) {
+      case "create": {
+        const change = {
+          _tag: "created" as const,
+          title: request.title,
+          labels: request.labels,
+        };
+        const event = eventOf(cursor, `T${cursor}`, principal, now, change);
+        return done(yield* append(sql, event, undefined, lastAt));
       }
-    });
+      case "claim": {
+        const from = transitions.claim.from;
+        const candidates =
+          yield* sql`SELECT body FROM hub_tasks WHERE state IN ${sql.in(from)} ORDER BY seq`.pipe(
+            Effect.flatMap(taskRows),
+          );
+        const task = pickReady(candidates, request.labels, principal, now);
+        if (task === undefined) return done({ task: null, cursor: null });
+        const change = { _tag: "claimed" as const, leaseMs: request.leaseMs };
+        const event = eventOf(cursor, task.id, principal, now, change);
+        return done(yield* append(sql, event, task, lastAt));
+      }
+      case "move": {
+        const task = yield* findTask(sql, request.taskId);
+        if (task === undefined)
+          return refused(
+            new TaskNotFound({
+              message: `no task ${request.taskId}`,
+              taskId: request.taskId,
+            }),
+          );
+        const decided = decide(task, request.command, principal, now);
+        if (Result.isFailure(decided)) return refused(decided.failure);
+        const event = eventOf(cursor, task.id, principal, now, decided.success);
+        return done(yield* append(sql, event, task, lastAt));
+      }
+    }
+  });
 
-  const execute = (principal: string, requestKey: string, request: Request) =>
-    Effect.gen(function* () {
-      const fingerprint = canonical(request);
-      const answer = yield* sql.withTransaction(
-        Effect.gen(function* () {
-          // Read under the write lock: a call queued behind others decides
-          // with the time it runs at, not the time it arrived.
-          const now = yield* Clock.currentTimeMillis;
-          const prior =
-            yield* sql`SELECT request, answer FROM hub_requests WHERE principal = ${principal} AND
+const execute = (
+  writer: Writer,
+  principal: string,
+  requestKey: string,
+  request: Request,
+) =>
+  Effect.gen(function* () {
+    const { sql } = writer;
+    const fingerprint = canonical(request);
+    const answer = yield* sql.withTransaction(
+      Effect.gen(function* () {
+        // Read under the write lock: a call queued behind others decides
+        // with the time it runs at, not the time it arrived.
+        const now = yield* Clock.currentTimeMillis;
+        const prior =
+          yield* sql`SELECT request, answer FROM hub_requests WHERE principal = ${principal} AND
               request_key = ${requestKey}`.pipe(
-              Effect.flatMap(decodeRequestRows),
-            );
-          const first = prior[0];
-          if (first !== undefined)
-            return first.request === fingerprint
-              ? yield* Schema.decodeEffect(answerJson)(first.answer)
-              : undefined;
-          const fresh = yield* apply(principal, request, now);
-          yield* sql`INSERT INTO hub_requests (principal, request_key, request, answer) VALUES
+            Effect.flatMap(decodeRequestRows),
+          );
+        const first = prior[0];
+        if (first !== undefined)
+          return first.request === fingerprint
+            ? yield* Schema.decodeEffect(answerJson)(first.answer)
+            : undefined;
+        const fresh = yield* apply(writer, principal, request, now);
+        yield* sql`INSERT INTO hub_requests (principal, request_key, request, answer) VALUES
             (${principal}, ${requestKey}, ${fingerprint}, ${Schema.encodeSync(answerJson)(fresh)})`;
-          return fresh;
-        }),
-      );
-      if (answer === undefined)
-        return yield* new RequestKeyReused({
-          message: `request key ${requestKey} was used for another request`,
-          requestKey,
-        });
-      if (answer._tag === "refused") return yield* Effect.fail(answer.refusal);
-      return answer.outcome;
-    }).pipe(Effect.catchTag(["SqlError", "SchemaError"], Effect.die));
-
-  const get = (taskId: string) =>
-    findTask(taskId).pipe(
-      Effect.catchTag(["SqlError", "SchemaError"], Effect.die),
-      Effect.flatMap((task) =>
-        task === undefined
-          ? Effect.fail(
-              new TaskNotFound({ message: `no task ${taskId}`, taskId }),
-            )
-          : Effect.succeed(task),
-      ),
+        return fresh;
+      }),
     );
+    if (answer === undefined)
+      return yield* new RequestKeyReused({
+        message: `request key ${requestKey} was used for another request`,
+        requestKey,
+      });
+    if (answer._tag === "refused") return yield* Effect.fail(answer.refusal);
+    return answer.outcome;
+  }).pipe(Effect.catchTag(["SqlError", "SchemaError"], Effect.die));
 
-  const events = (after: number, limit: number) =>
-    sql`SELECT cursor, task_id, actor, at, change FROM hub_events WHERE cursor > ${after} ORDER BY
+const get = (sql: SqlClient.SqlClient, taskId: string) =>
+  findTask(sql, taskId).pipe(
+    Effect.catchTag(["SqlError", "SchemaError"], Effect.die),
+    Effect.flatMap((task) =>
+      task === undefined
+        ? Effect.fail(
+            new TaskNotFound({ message: `no task ${taskId}`, taskId }),
+          )
+        : Effect.succeed(task),
+    ),
+  );
+
+const events = (sql: SqlClient.SqlClient, after: number, limit: number) =>
+  sql`SELECT cursor, task_id, actor, at, change FROM hub_events WHERE cursor > ${after} ORDER BY
       cursor LIMIT ${Math.min(limit, limits.eventsPerReadMax)}`.pipe(
-      Effect.flatMap(eventRows),
-      Effect.catchTag(["SqlError", "SchemaError"], Effect.die),
-    );
+    Effect.flatMap(eventRows),
+    Effect.catchTag(["SqlError", "SchemaError"], Effect.die),
+  );
 
-  const snapshot = Effect.gen(function* () {
+const snapshotOf = (sql: SqlClient.SqlClient) =>
+  Effect.gen(function* () {
     const tasks = yield* sql`SELECT body FROM hub_tasks ORDER BY seq`.pipe(
       Effect.flatMap(taskRows),
     );
@@ -350,19 +364,35 @@ const makeStore = Effect.gen(function* () {
     };
   }).pipe(Effect.catchTag(["SqlError", "SchemaError"], Effect.die));
 
-  const waitingOn = (principal: string, limit: number) =>
-    sql`SELECT body FROM hub_tasks WHERE state = ${"input-required"} ORDER BY seq`.pipe(
-      Effect.flatMap(taskRows),
-      Effect.map((tasks) =>
-        tasks
-          .filter((task) => task.input?.waitingOn === principal)
-          .sort((a, b) => (a.input?.since ?? 0) - (b.input?.since ?? 0))
-          .slice(0, Math.min(limit, limits.eventsPerReadMax)),
-      ),
-      Effect.catchTag(["SqlError", "SchemaError"], Effect.die),
-    );
+const waitingOn = (
+  sql: SqlClient.SqlClient,
+  principal: string,
+  limit: number,
+) =>
+  sql`SELECT body FROM hub_tasks WHERE state = ${"input-required"} ORDER BY seq`.pipe(
+    Effect.flatMap(taskRows),
+    Effect.map((tasks) =>
+      tasks
+        .filter((task) => task.input?.waitingOn === principal)
+        .sort((a, b) => (a.input?.since ?? 0) - (b.input?.since ?? 0))
+        .slice(0, Math.min(limit, limits.eventsPerReadMax)),
+    ),
+    Effect.catchTag(["SqlError", "SchemaError"], Effect.die),
+  );
 
-  return TaskStore.of({ execute, get, events, waitingOn, snapshot });
+const makeStore = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  for (const statement of schema) yield* sql.unsafe(statement);
+  const writer: Writer = { sql, head: headOf(sql) };
+
+  return TaskStore.of({
+    execute: (principal, requestKey, request) =>
+      execute(writer, principal, requestKey, request),
+    get: (taskId) => get(sql, taskId),
+    events: (after, limit) => events(sql, after, limit),
+    waitingOn: (principal, limit) => waitingOn(sql, principal, limit),
+    snapshot: snapshotOf(sql),
+  });
 });
 
 function done(outcome: Outcome): Answer {

@@ -363,6 +363,227 @@ export type WorldOptions = {
   readonly answer?: ((respond: () => void) => void) | undefined;
 };
 
+// The two counters every part of a world shares: the requests the fetch has
+// seen and the id of the last MCP request.
+type Cells = { requests: number; mcpIds: number };
+
+// The fetch of a world: the server's handler behind a function that counts
+// the request and delivers the answer when `answer` says so.
+function makeFetch(
+  handler: (request: Request) => Promise<Response>,
+  answer: (respond: () => void) => void,
+  cells: Cells,
+): Fetch {
+  return Object.assign(
+    async (input: string | URL | Request, init?: RequestInit) => {
+      cells.requests += 1;
+      const response = await handler(new Request(input, init));
+      return new Promise<Response>((resolve) => {
+        answer(() => resolve(response));
+      });
+    },
+    {
+      preconnect: (): void => {
+        throw new Error("harness: fetch.preconnect");
+      },
+    },
+  );
+}
+
+// MCP: a tools/call over Streamable HTTP, as any MCP client posts it on
+// the stateless 2026-07-28 protocol, with the bearer in the
+// Authorization header. Hand-written: Effect's McpClient is experimental.
+function mcpRequest(
+  id: number,
+  bearer: string,
+  name: string,
+  args: unknown,
+): { readonly headers: Headers; readonly body: string } {
+  const protocolVersion = McpProtocol.v2026_07_28.protocolVersion;
+  const headers = new Headers({
+    "content-type": "application/json",
+    accept: "application/json, text/event-stream",
+    "mcp-protocol-version": protocolVersion,
+    "mcp-method": "tools/call",
+    "mcp-name": name,
+  });
+  if (bearer !== "") headers.set("authorization", `Bearer ${bearer}`);
+  const body = JSON.stringify({
+    jsonrpc: "2.0",
+    id,
+    method: "tools/call",
+    params: {
+      name,
+      arguments: args,
+      // The client identity every 2026-07-28 request carries; no secret.
+      _meta: {
+        "io.modelcontextprotocol/protocolVersion": protocolVersion,
+        "io.modelcontextprotocol/clientInfo": {
+          name: "harness",
+          version: "0.0.1",
+        },
+        "io.modelcontextprotocol/clientCapabilities": {},
+      },
+    },
+  });
+  return { headers, body };
+}
+
+const mcpCall = (
+  fetch: Fetch,
+  cells: Cells,
+  bearer: string,
+  name: string,
+  args: unknown,
+) =>
+  Effect.gen(function* () {
+    cells.mcpIds += 1;
+    const { headers, body } = mcpRequest(cells.mcpIds, bearer, name, args);
+    const response = yield* Effect.promise(async () =>
+      fetch(`${baseUrl}${mcpPath}`, { method: "POST", headers, body }),
+    );
+    const text = yield* Effect.promise(async () => response.text());
+    assert(response.status === 200, `MCP answered ${response.status}: ${text}`);
+    return mcpResultOf(text);
+  });
+
+// Atoms: one client per bearer, one registry, whose tasks run on the
+// builder's scheduler.
+function makeAtoms(
+  api: ReturnType<typeof apiOf>,
+  fetch: Fetch,
+  scheduler: Scheduler.Scheduler,
+) {
+  const dispatcher = scheduler.makeDispatcher();
+  const registry = AtomRegistry.make({
+    scheduleTask: (task) => {
+      dispatcher.scheduleTask(task, 0);
+      return () => {};
+    },
+  });
+  const atomClients = new Map<string, AtomClient>();
+  const atomClient = (bearer: string): AtomClient => {
+    const existing = atomClients.get(bearer);
+    if (existing !== undefined) return existing;
+    const client = atomClientOf(api, {
+      id: `action/atoms/${atomClients.size}`,
+      bearer,
+      fetch,
+    });
+    atomClients.set(bearer, client);
+    return client;
+  };
+  return { registry, atomClient };
+}
+
+// RPC: one RpcClient per bearer over HTTP, with the bearer in the
+// Authorization header of every request, built in the world's scope.
+function makeRpcClients(group: ActionGroup, fetch: Fetch, scope: Scope.Scope) {
+  const rpcClients = new Map<string, RpcCaller>();
+  return (bearer: string) =>
+    Effect.gen(function* () {
+      const existing = rpcClients.get(bearer);
+      if (existing !== undefined) return existing;
+      const client = yield* rpcClientOf(group, fetch, bearer);
+      rpcClients.set(bearer, client);
+      return client;
+    }).pipe(Effect.provideService(Scope.Scope, scope));
+}
+
+// What `call` needs of the world it was built in.
+type CallParts = {
+  readonly byName: ReadonlyMap<string, AnyAction>;
+  readonly codecs: ReadonlyMap<string, ReturnType<typeof codecsOf>>;
+  readonly principals: Principals["Service"];
+  readonly direct: ReturnType<
+    typeof surfaceServices<never>
+  > extends Effect.Effect<infer A, infer _E, infer _R>
+    ? A
+    : never;
+  readonly fetch: Fetch;
+  readonly cells: Cells;
+  readonly registry: AtomRegistry.AtomRegistry;
+  readonly atomClient: (bearer: string) => AtomClient;
+  readonly rpcClient: ReturnType<typeof makeRpcClients>;
+};
+
+// Mounted for the call, as a component mounts the atoms it uses, so the
+// registry keeps the atom, and its run, until the read.
+function mountAtom(parts: CallParts, action: AnyAction, input: Call) {
+  const target = atomOf(parts.atomClient(input.bearer), action, input.input);
+  const unmount = parts.registry.mount(target.atom);
+  // A query is read afresh, as a mounted one is after a refresh.
+  if (target.kind === "query") parts.registry.refresh(target.atom);
+  else
+    parts.registry.set(target.atom, {
+      payload: input.input,
+      reactivityKeys,
+    });
+  return { target, unmount };
+}
+
+const callWorld = (parts: CallParts, input: Call): Effect.Effect<Observation> =>
+  Effect.gen(function* () {
+    const { byName, codecs, principals, direct, fetch, cells, registry } =
+      parts;
+    const action = byName.get(input.action);
+    const codec = codecs.get(input.action);
+    assert(
+      action !== undefined && codec !== undefined,
+      `no action ${input.action}`,
+    );
+    switch (input.surface) {
+      case "direct": {
+        const decoded = Schema.decodeUnknownExit(action.inputSchema)(
+          input.input,
+        );
+        if (Exit.isFailure(decoded)) return invalid;
+        const principal = principals.authenticate(input.bearer);
+        const exit = yield* Effect.exit(
+          invokeDecoded(action, principal, decoded.value, direct),
+        );
+        return fromExit(codec, exit, false);
+      }
+      case "rest": {
+        const response = yield* Effect.promise(async () =>
+          fetch(restRequest(action, input)),
+        );
+        const body = yield* Effect.promise(async () => response.text());
+        return fromRest(codec, response.status, body);
+      }
+      case "mcp": {
+        const result = yield* mcpCall(
+          fetch,
+          cells,
+          input.bearer,
+          action.name,
+          input.input,
+        );
+        return fromMcp(codec, result);
+      }
+      case "rpc": {
+        const client = yield* parts.rpcClient(input.bearer);
+        const before = cells.requests;
+        // The client checks the input with make, which throws: a defect
+        // here, before anything is sent.
+        const exit = yield* Effect.exit(
+          Effect.suspend(() => client(action.name, input.input)),
+        );
+        return fromExit(codec, exit, cells.requests === before);
+      }
+      case "atom": {
+        const before = cells.requests;
+        const { target, unmount } = mountAtom(parts, action, input);
+        const exit = yield* Effect.exit(
+          AtomRegistry.getResult(registry, target.atom, {
+            suspendOnWaiting: true,
+          }),
+        ).pipe(Effect.ensuring(Effect.sync(unmount)));
+        return fromExit(codec, exit, cells.requests === before);
+      }
+    }
+  }).pipe(Effect.orDie);
+
 // Builds a world for these actions, their services already provided, in the
 // current scope. Principals and the Policy come from the builder's context.
 export function makeWorld(
@@ -394,177 +615,31 @@ export function makeWorld(
       Principals | Policy,
       HttpServerRequest.HttpServerRequest | Scope.Scope | Policy
     >(builder)(handlerEffect);
-    let requests = 0;
-    const fetch: Fetch = Object.assign(
-      async (input: string | URL | Request, init?: RequestInit) => {
-        requests += 1;
-        const response = await handler(new Request(input, init));
-        return new Promise<Response>((resolve) => {
-          answer(() => resolve(response));
-        });
-      },
-      {
-        preconnect: (): void => {
-          throw new Error("harness: fetch.preconnect");
-        },
-      },
-    );
+    const cells: Cells = { requests: 0, mcpIds: 0 };
+    const fetch = makeFetch(handler, answer, cells);
 
-    // MCP: a tools/call over Streamable HTTP, as any MCP client posts it on
-    // the stateless 2026-07-28 protocol, with the bearer in the
-    // Authorization header. Hand-written: Effect's McpClient is experimental.
-    let mcpIds = 0;
-    const protocolVersion = McpProtocol.v2026_07_28.protocolVersion;
-    const mcpCall = (bearer: string, name: string, args: unknown) =>
-      Effect.gen(function* () {
-        mcpIds += 1;
-        const headers = new Headers({
-          "content-type": "application/json",
-          accept: "application/json, text/event-stream",
-          "mcp-protocol-version": protocolVersion,
-          "mcp-method": "tools/call",
-          "mcp-name": name,
-        });
-        if (bearer !== "") headers.set("authorization", `Bearer ${bearer}`);
-        const body = JSON.stringify({
-          jsonrpc: "2.0",
-          id: mcpIds,
-          method: "tools/call",
-          params: {
-            name,
-            arguments: args,
-            // The client identity every 2026-07-28 request carries; no secret.
-            _meta: {
-              "io.modelcontextprotocol/protocolVersion": protocolVersion,
-              "io.modelcontextprotocol/clientInfo": {
-                name: "harness",
-                version: "0.0.1",
-              },
-              "io.modelcontextprotocol/clientCapabilities": {},
-            },
-          },
-        });
-        const response = yield* Effect.promise(async () =>
-          fetch(`${baseUrl}${mcpPath}`, { method: "POST", headers, body }),
-        );
-        const text = yield* Effect.promise(async () => response.text());
-        assert(
-          response.status === 200,
-          `MCP answered ${response.status}: ${text}`,
-        );
-        return mcpResultOf(text);
-      });
-
-    // Atoms: one client per bearer, one registry, whose tasks run on the
-    // builder's scheduler.
     const scheduler = yield* Scheduler.Scheduler;
-    const dispatcher = scheduler.makeDispatcher();
-    const registry = AtomRegistry.make({
-      scheduleTask: (task) => {
-        dispatcher.scheduleTask(task, 0);
-        return () => {};
-      },
-    });
+    const { registry, atomClient } = makeAtoms(api, fetch, scheduler);
     yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
-    const atomClients = new Map<string, AtomClient>();
-    const atomClient = (bearer: string): AtomClient => {
-      const existing = atomClients.get(bearer);
-      if (existing !== undefined) return existing;
-      const client = atomClientOf(api, {
-        id: `action/atoms/${atomClients.size}`,
-        bearer,
-        fetch,
-      });
-      atomClients.set(bearer, client);
-      return client;
-    };
 
-    // RPC: one RpcClient per bearer over HTTP, with the bearer in the
-    // Authorization header of every request, built in the world's scope.
     const group = groupOf(actions);
     const scope = yield* Scope.Scope;
-    const rpcClients = new Map<string, RpcCaller>();
-    const rpcClient = (bearer: string) =>
-      Effect.gen(function* () {
-        const existing = rpcClients.get(bearer);
-        if (existing !== undefined) return existing;
-        const client = yield* rpcClientOf(group, fetch, bearer);
-        rpcClients.set(bearer, client);
-        return client;
-      }).pipe(Effect.provideService(Scope.Scope, scope));
+    const rpcClient = makeRpcClients(group, fetch, scope);
 
+    const parts: CallParts = {
+      byName,
+      codecs,
+      principals,
+      direct,
+      fetch,
+      cells,
+      registry,
+      atomClient,
+      rpcClient,
+    };
     const call = (input: Call): Effect.Effect<Observation> =>
-      Effect.gen(function* () {
-        const action = byName.get(input.action);
-        const codec = codecs.get(input.action);
-        assert(
-          action !== undefined && codec !== undefined,
-          `no action ${input.action}`,
-        );
-        switch (input.surface) {
-          case "direct": {
-            const decoded = Schema.decodeUnknownExit(action.inputSchema)(
-              input.input,
-            );
-            if (Exit.isFailure(decoded)) return invalid;
-            const principal = principals.authenticate(input.bearer);
-            const exit = yield* Effect.exit(
-              invokeDecoded(action, principal, decoded.value, direct),
-            );
-            return fromExit(codec, exit, false);
-          }
-          case "rest": {
-            const response = yield* Effect.promise(async () =>
-              fetch(restRequest(action, input)),
-            );
-            const body = yield* Effect.promise(async () => response.text());
-            return fromRest(codec, response.status, body);
-          }
-          case "mcp": {
-            const result = yield* mcpCall(
-              input.bearer,
-              action.name,
-              input.input,
-            );
-            return fromMcp(codec, result);
-          }
-          case "rpc": {
-            const client = yield* rpcClient(input.bearer);
-            const before = requests;
-            // The client checks the input with make, which throws: a defect
-            // here, before anything is sent.
-            const exit = yield* Effect.exit(
-              Effect.suspend(() => client(action.name, input.input)),
-            );
-            return fromExit(codec, exit, requests === before);
-          }
-          case "atom": {
-            const before = requests;
-            const target = atomOf(
-              atomClient(input.bearer),
-              action,
-              input.input,
-            );
-            // Mounted for the call, as a component mounts the atoms it uses,
-            // so the registry keeps the atom, and its run, until the read.
-            const unmount = registry.mount(target.atom);
-            // A query is read afresh, as a mounted one is after a refresh.
-            if (target.kind === "query") registry.refresh(target.atom);
-            else
-              registry.set(target.atom, {
-                payload: input.input,
-                reactivityKeys,
-              });
-            const exit = yield* Effect.exit(
-              AtomRegistry.getResult(registry, target.atom, {
-                suspendOnWaiting: true,
-              }),
-            ).pipe(Effect.ensuring(Effect.sync(unmount)));
-            return fromExit(codec, exit, requests === before);
-          }
-        }
-      }).pipe(Effect.orDie);
+      callWorld(parts, input);
 
-    return { call, fetch, requests: () => requests } satisfies World;
+    return { call, fetch, requests: () => cells.requests } satisfies World;
   });
 }

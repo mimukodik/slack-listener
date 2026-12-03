@@ -11,7 +11,7 @@ export type Value =
 const token =
   /\s*(<<|>>|\|->|:>|@@|\[|\]|\(|\)|\{|\}|,|"(?:[^"\\]|\\.)*"|-?\d+|[A-Za-z_][A-Za-z0-9_]*)/y;
 
-export function parseValue(source: string): Value {
+function tokenize(source: string): string[] {
   const tokens: string[] = [];
   token.lastIndex = 0;
   for (;;) {
@@ -24,50 +24,71 @@ export function parseValue(source: string): Value {
     }
     tokens.push(match[1] ?? "");
   }
-  let i = 0;
-  const peek = (): string | undefined => tokens[i];
-  const take = (expected?: string): string => {
-    const next = tokens[i];
+  return tokens;
+}
+
+class ValueReader {
+  private i = 0;
+  private readonly tokens: string[];
+
+  constructor(tokens: string[]) {
+    this.tokens = tokens;
+  }
+
+  done(): boolean {
+    return this.i === this.tokens.length;
+  }
+
+  private peek(): string | undefined {
+    return this.tokens[this.i];
+  }
+
+  private take(expected?: string): string {
+    const next = this.tokens[this.i];
     if (next === undefined || (expected !== undefined && next !== expected))
       throw new Error(
         `tla: expected ${expected ?? "a token"}, got ${String(next)}`,
       );
-    i += 1;
+    this.i += 1;
     return next;
-  };
-  const list = (close: string): Value[] => {
+  }
+
+  private list(close: string): Value[] {
     const items: Value[] = [];
-    if (peek() === close) {
-      take(close);
+    if (this.peek() === close) {
+      this.take(close);
       return items;
     }
     for (;;) {
-      items.push(expr());
-      if (peek() === ",") take(",");
+      items.push(this.expr());
+      if (this.peek() === ",") this.take(",");
       else break;
     }
-    take(close);
+    this.take(close);
     return items;
-  };
-  const primary = (): Value => {
-    const next = take();
-    if (next === "[") {
-      const fields: Record<string, Value> = {};
-      for (;;) {
-        const name = take();
-        take("|->");
-        fields[name] = expr();
-        if (peek() === ",") take(",");
-        else break;
-      }
-      take("]");
-      return fields;
+  }
+
+  private record(): Value {
+    const fields: Record<string, Value> = {};
+    for (;;) {
+      const name = this.take();
+      this.take("|->");
+      fields[name] = this.expr();
+      if (this.peek() === ",") this.take(",");
+      else break;
     }
-    if (next === "<<") return list(">>");
-    if (next === "{") return list("}");
+    this.take("]");
+    return fields;
+  }
+
+  private primary(): Value {
+    const next = this.take();
+    if (next === "[") return this.record();
+    if (next === "<<") return this.list(">>");
+    if (next === "{") return this.list("}");
     if (next === "(") {
-      const inner = expr();
-      take(")");
+      const inner = this.expr();
+      this.take(")");
       return inner;
     }
     if (next.startsWith('"')) {
@@ -79,31 +100,36 @@ export function parseValue(source: string): Value {
     if (next === "TRUE") return true;
     if (next === "FALSE") return false;
     return next;
-  };
+  }
+
   // A function written k :> v @@ k :> v becomes an object keyed by k.
-  const expr = (): Value => {
+  expr(): Value {
     const pairs: [string, Value][] = [];
     let single: Value | undefined;
     for (;;) {
-      const left = primary();
-      if (peek() === ":>") {
-        take(":>");
+      const left = this.primary();
+      if (this.peek() === ":>") {
+        this.take(":>");
         if (typeof left === "object")
           throw new Error("tla: a function's key must be a scalar");
-        pairs.push([String(left), primary()]);
+        pairs.push([String(left), this.primary()]);
       } else if (pairs.length === 0) single = left;
       else if (typeof left === "object" && !Array.isArray(left))
         for (const [key, inner] of Object.entries(left))
           pairs.push([key, inner]);
-      if (peek() === "@@") take("@@");
+      if (this.peek() === "@@") this.take("@@");
       else break;
     }
     return single !== undefined && pairs.length === 0
       ? single
       : Object.fromEntries(pairs);
-  };
-  const value = expr();
-  if (i !== tokens.length) throw new Error("tla: trailing tokens");
+  }
+}
+
+export function parseValue(source: string): Value {
+  const reader = new ValueReader(tokenize(source));
+  const value = reader.expr();
+  if (!reader.done()) throw new Error("tla: trailing tokens");
   return value;
 }
 

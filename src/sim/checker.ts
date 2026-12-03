@@ -37,6 +37,16 @@ export class SafetyChecker {
       throw new SafetyViolation(
         `R10: delivered ${delivery.ts}, which Slack never had`,
       );
+    this.checkOrigin(delivery, stored);
+    const count = this.countDelivery(delivery, meta);
+    this.checkEditTime(delivery);
+    this.checkOrder(delivery, count);
+    this.checkThread(delivery, stored);
+    checkFraming(delivery, content, meta);
+    this.checkParent(delivery, content, meta);
+  }
+
+  private checkOrigin(delivery: Delivery, stored: StoredMessage): void {
     if (stored.channel !== watchedChannel)
       throw new SafetyViolation(
         `R10: delivered ${delivery.ts} from another channel`,
@@ -48,7 +58,13 @@ export class SafetyChecker {
     }
     if (stored.noise)
       throw new SafetyViolation(`R5: delivered a join message ${delivery.ts}`);
+  }
 
+  // Counts this delivery's identity and checks it against R2.
+  private countDelivery(
+    delivery: Delivery,
+    meta: Record<string, string>,
+  ): number {
     const identity =
       `${delivery.kind}:${delivery.ts}:` +
       `${delivery.kind === "edit" ? `${meta.edited_at ?? ""}:${delivery.text}` : ""}`;
@@ -67,12 +83,18 @@ export class SafetyChecker {
           `R2: ${identity} delivered ${count} times after ${this.crashes()} crashes`,
         );
     }
+    return count;
+  }
+
+  private checkEditTime(delivery: Delivery): void {
     if (delivery.kind === "edit" && delivery.editedAtMs === null) {
       throw new SafetyViolation(
         `R5: edit ${delivery.key} without an edit time`,
       );
     }
+  }
 
+  private checkOrder(delivery: Delivery, count: number): void {
     if (delivery.kind === "message" && count === 1) {
       if (delivery.isReply) {
         const last = this.lastInThread.get(delivery.threadTs);
@@ -94,7 +116,9 @@ export class SafetyChecker {
         this.lastTopLevel = delivery.ts;
       }
     }
+  }
 
+  private checkThread(delivery: Delivery, stored: StoredMessage): void {
     const expectedThread = stored.threadTs ?? stored.ts;
     if (
       delivery.threadTs !== expectedThread ||
@@ -105,8 +129,13 @@ export class SafetyChecker {
           `${expectedThread}`,
       );
     }
+  }
 
-    checkFraming(delivery, content, meta);
+  private checkParent(
+    delivery: Delivery,
+    content: string,
+    meta: Record<string, string>,
+  ): void {
     const parentStored = this.slack.messages.get(delivery.threadTs);
     if (parentStored !== undefined && delivery.isReply) {
       const shown = content.includes(
