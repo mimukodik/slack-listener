@@ -2,6 +2,10 @@ import { describe, expect, it } from "bun:test";
 
 import { type Assert, assertionFor, InvariantError } from "./assert.ts";
 
+function maybeText(): string | undefined {
+  return "x";
+}
+
 describe("assertionFor", () => {
   it("passes on a true condition", () => {
     const assert: Assert = assertionFor("unit: ");
@@ -21,7 +25,9 @@ describe("assertionFor", () => {
 
   it("narrows the type after a passing call", () => {
     const assert: Assert = assertionFor("unit: ");
-    const value: string | undefined = "x";
+    // The declared return type hides the value, so only the assertion can
+    // narrow it: without `asserts condition`, value.length does not compile.
+    const value = maybeText();
     assert(value !== undefined, "defined");
     expect(value.length).toBe(1);
   });
