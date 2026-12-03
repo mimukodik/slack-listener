@@ -9,7 +9,7 @@ import { SlackApi } from "./slack-api.ts";
 // cursor of the next page; the last one has none. Every request is recorded.
 function scripted(pages: number) {
   const requests: URLSearchParams[] = [];
-  const fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+  const answer = async (_input: string | URL | Request, init?: RequestInit) => {
     const body = init?.body;
     const params = new URLSearchParams(
       body instanceof Uint8Array
@@ -30,7 +30,10 @@ function scripted(pages: number) {
       }),
       { status: 200, headers: { "content-type": "application/json" } },
     );
-  }) as unknown as typeof globalThis.fetch;
+  };
+  const fetch: typeof globalThis.fetch = Object.assign(answer, {
+    preconnect: () => undefined,
+  });
   const run = () =>
     Effect.runPromise(
       Effect.result(

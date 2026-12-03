@@ -25,7 +25,7 @@ describe("parseValue", () => {
     ["a sequence of records", "<<[n |-> 1], [n |-> 2]>>", [{ n: 1 }, { n: 2 }]],
   ];
   it.each(cases)("reads %s", (_name, text, value) => {
-    expect(parseValue(text)).toEqual(value as never);
+    expect<unknown>(parseValue(text)).toEqual(value);
   });
 
   const refused: [string, string, string][] = [
@@ -42,7 +42,7 @@ describe("parseValue", () => {
     ["a character it cannot read", "<<1, ?>>", "tla: cannot read at  ?>>"],
     [
       "a record as a function key",
-      "<<1>> :> 2",
+      "[a |-> 1] :> 2",
       "tla: a function's key must be a scalar",
     ],
   ];
@@ -68,6 +68,6 @@ describe("parseState", () => {
     expect(parseState("/\\ pend = <<1>>\n/\\ log = [n |-> 2]")).toEqual({
       pend: [1],
       log: { n: 2 },
-    } as never);
+    });
   });
 });
