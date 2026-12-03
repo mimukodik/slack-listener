@@ -39,6 +39,7 @@ import {
   RpcSerialization,
 } from "effect/rpc";
 
+import { type Assert, assertionFor } from "../assert.ts";
 import {
   type AnyAction,
   type Policy,
@@ -134,9 +135,7 @@ const mcpInternalError =
   "Tool execution failed due to an internal server error.";
 const mcpInvalidParams = "Invalid parameters for tool";
 
-function assert(condition: boolean, message: string): asserts condition {
-  if (!condition) throw new Error(`harness: ${message}`);
-}
+const assert: Assert = assertionFor("harness: ");
 
 // The status the error-mapping rule gives an error: the one it declares.
 function statusOf(schema: ErrorSchema): number {

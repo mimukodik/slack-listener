@@ -12,6 +12,7 @@ import type { Exit } from "effect";
 import type { Fiber } from "effect/Fiber";
 import type { Scheduler, SchedulerDispatcher } from "effect/Scheduler";
 
+import { type Assert, assertionFor } from "../assert.ts";
 import { Choices } from "./choices.ts";
 
 export type Limits = {
@@ -50,9 +51,7 @@ const halvingsMax = 11;
 // Process epochs start at 1; timers of the world carry 0.
 const worldEpoch = 0;
 
-function assert(condition: boolean, message: string): asserts condition {
-  if (!condition) throw new Error(`simulation runtime: ${message}`);
-}
+const assert: Assert = assertionFor("simulation runtime: ");
 
 export class SimRuntime {
   readonly choices: Choices;

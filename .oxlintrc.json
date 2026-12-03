@@ -79,6 +79,7 @@
     {
       "files": [
         "src/core.ts",
+        "src/assert.ts",
         "src/format.ts",
         "src/settle.ts",
         "src/slack.ts",

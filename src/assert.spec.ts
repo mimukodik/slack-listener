@@ -1,0 +1,28 @@
+import { describe, expect, it } from "bun:test";
+
+import { type Assert, assertionFor, InvariantError } from "./assert.ts";
+
+describe("assertionFor", () => {
+  it("passes on a true condition", () => {
+    const assert: Assert = assertionFor("unit: ");
+    expect(() => assert(true, "never shown")).not.toThrow();
+  });
+
+  it("throws an InvariantError with the prefixed message on a false one", () => {
+    const assert: Assert = assertionFor("unit: ");
+    expect(() => assert(false, "broken")).toThrow(InvariantError);
+    expect(() => assert(false, "broken")).toThrow("unit: broken");
+  });
+
+  it("an empty prefix leaves the message as written", () => {
+    const assert: Assert = assertionFor("");
+    expect(() => assert(false, "broken")).toThrow("broken");
+  });
+
+  it("narrows the type after a passing call", () => {
+    const assert: Assert = assertionFor("unit: ");
+    const value: string | undefined = "x";
+    assert(value !== undefined, "defined");
+    expect(value.length).toBe(1);
+  });
+});
