@@ -203,111 +203,136 @@ function classOf(src: Info, dst: Info, label: string): string | null {
 
 type Step = Record<string, unknown>;
 
+type Walk = {
+  readonly steps: Step[];
+  readonly ends: number[];
+  before: Record<string, Value>;
+  i: number;
+};
+
+type Move = { label: string; state: Record<string, Value> };
+
+type Halt = { unreplayable: string | null };
+
+// The steps for a begin move: a call that fails at once, or a transaction that
+// replies, crashes or loses its reply. Undefined means the walk goes on.
+function beginSteps(
+  walk: Walk,
+  moves: readonly Move[],
+  move: Move,
+  begin: { p: string; k: string; inp: Inp },
+): Halt | undefined {
+  const { steps, ends } = walk;
+  const i = walk.i;
+  const src = infoOf(walk.before);
+  const dst = infoOf(move.state);
+  const base = { p: begin.p, k: begin.k, inp: begin.inp };
+  if (!dst.pendOk) {
+    steps.push({
+      do: "call",
+      ...base,
+      ans: answerOf(src, dst, begin.p, begin.k, begin.inp),
+      expect: alphaOf(move.state),
+    });
+    ends.push(i);
+    walk.before = move.state;
+    walk.i += 1;
+    return undefined;
+  }
+  const next = moves[i + 1];
+  if (next === undefined) return { unreplayable: null };
+  if (next.label === "Crash") {
+    steps.push({ do: "crash", ...base, expect: alphaOf(next.state) });
+    ends.push(i + 1);
+    walk.before = next.state;
+    walk.i += 2;
+    return undefined;
+  }
+  if (next.label !== "Commit")
+    return { unreplayable: `${next.label} inside an open transaction` };
+  const after = moves[i + 2];
+  if (after === undefined || after.label === "Reply") {
+    const last = after ?? next;
+    steps.push({
+      do: "call",
+      ...base,
+      ans: "ok",
+      expect: alphaOf(last.state),
+    });
+    ends.push(after === undefined ? i + 1 : i + 2);
+    walk.before = last.state;
+    walk.i += after === undefined ? 2 : 3;
+    return undefined;
+  }
+  if (after.label === "LoseReply") {
+    steps.push({ do: "lose", ...base, expect: alphaOf(after.state) });
+    ends.push(i + 2);
+    walk.before = after.state;
+    walk.i += 3;
+    return undefined;
+  }
+  return { unreplayable: `${after.label} between a commit and its reply` };
+}
+
+// The step for a move outside a transaction. Undefined means the walk goes on.
+function restSteps(walk: Walk, move: Move): Halt | undefined {
+  const { steps } = walk;
+  if (move.label === "Tick") {
+    steps.push({ do: "tick", expect: alphaOf(move.state) });
+  } else if (move.label === "ReadEvent") {
+    const read = seq(move.state["readLog"]);
+    const event = rec(read[read.length - 1]);
+    steps.push({
+      do: "read",
+      after: read.length - 1,
+      event: {
+        kind: event["kind"],
+        actor: event["actor"],
+        key: event["key"],
+        arg: event["arg"],
+        to: event["to"],
+      },
+      expect: alphaOf(move.state),
+    });
+  } else return { unreplayable: `${move.label} at rest` };
+  walk.ends.push(walk.i);
+  walk.before = move.state;
+  walk.i += 1;
+  return undefined;
+}
+
 // Model steps (labels and the states after them) as code steps.
 function codeSteps(
   start: Record<string, Value>,
   moves: readonly { label: string; state: Record<string, Value> }[],
 ): { steps: Step[]; ends: number[]; unreplayable: string | null } {
-  const steps: Step[] = [];
-  const ends: number[] = [];
-  let before = start;
-  let i = 0;
-  while (i < moves.length) {
-    const move = moves[i];
+  const walk: Walk = { steps: [], ends: [], before: start, i: 0 };
+  while (walk.i < moves.length) {
+    const move = moves[walk.i];
     if (move === undefined) break;
     const begin = beginOf(move.label);
-    if (begin !== null) {
-      const src = infoOf(before);
-      const dst = infoOf(move.state);
-      const base = { p: begin.p, k: begin.k, inp: begin.inp };
-      if (!dst.pendOk) {
-        steps.push({
-          do: "call",
-          ...base,
-          ans: answerOf(src, dst, begin.p, begin.k, begin.inp),
-          expect: alphaOf(move.state),
-        });
-        ends.push(i);
-        before = move.state;
-        i += 1;
-        continue;
-      }
-      const next = moves[i + 1];
-      if (next === undefined) return { steps, ends, unreplayable: null };
-      if (next.label === "Crash") {
-        steps.push({ do: "crash", ...base, expect: alphaOf(next.state) });
-        ends.push(i + 1);
-        before = next.state;
-        i += 2;
-        continue;
-      }
-      if (next.label !== "Commit")
-        return {
-          steps,
-          ends,
-          unreplayable: `${next.label} inside an open transaction`,
-        };
-      const after = moves[i + 2];
-      if (after === undefined || after.label === "Reply") {
-        const last = after ?? next;
-        steps.push({
-          do: "call",
-          ...base,
-          ans: "ok",
-          expect: alphaOf(last.state),
-        });
-        ends.push(after === undefined ? i + 1 : i + 2);
-        before = last.state;
-        i += after === undefined ? 2 : 3;
-        continue;
-      }
-      if (after.label === "LoseReply") {
-        steps.push({ do: "lose", ...base, expect: alphaOf(after.state) });
-        ends.push(i + 2);
-        before = after.state;
-        i += 3;
-        continue;
-      }
-      return {
-        steps,
-        ends,
-        unreplayable: `${after.label} between a commit and its reply`,
-      };
-    }
-    if (move.label === "Tick") {
-      steps.push({ do: "tick", expect: alphaOf(move.state) });
-    } else if (move.label === "ReadEvent") {
-      const read = seq(move.state["readLog"]);
-      const event = rec(read[read.length - 1]);
-      steps.push({
-        do: "read",
-        after: read.length - 1,
-        event: {
-          kind: event["kind"],
-          actor: event["actor"],
-          key: event["key"],
-          arg: event["arg"],
-          to: event["to"],
-        },
-        expect: alphaOf(move.state),
-      });
-    } else return { steps, ends, unreplayable: `${move.label} at rest` };
-    ends.push(i);
-    before = move.state;
-    i += 1;
+    const halt =
+      begin !== null
+        ? beginSteps(walk, moves, move, begin)
+        : restSteps(walk, move);
+    if (halt !== undefined)
+      return { steps: walk.steps, ends: walk.ends, ...halt };
   }
-  return { steps, ends, unreplayable: null };
+  return { steps: walk.steps, ends: walk.ends, unreplayable: null };
 }
 
-async function main(): Promise<void> {
-  const [dotFile, outFile, ...bugLogs] = process.argv.slice(2);
-  if (dotFile === undefined || outFile === undefined) {
-    process.stderr.write(
-      "usage: bun src/hub/sim/tla/export.ts <dot> <out.jsonl> [bug logs...]\n",
-    );
-    process.exit(2);
-  }
-  const started = Date.now();
+// The model's state graph as read from the dot file.
+type Graph = {
+  readonly raw: string[];
+  readonly infos: Info[];
+  readonly labels: string[];
+  readonly from: number[];
+  readonly via: number[];
+  readonly dstOf: Int32Array;
+  readonly init: number;
+};
+
+async function readGraph(dotFile: string): Promise<Graph> {
   const ids = new Map<string, number>();
   const raw: string[] = [];
   const infos: Info[] = [];
@@ -350,12 +375,20 @@ async function main(): Promise<void> {
   // Edges name their target by fingerprint; some targets come later.
   const dstOf = new Int32Array(to.length);
   for (let j = 0; j < to.length; j += 1) dstOf[j] = ids.get(to[j] ?? "") ?? -1;
-  process.stderr.write(
-    `read ${raw.length} states, ${from.length} edges in ${Date.now() - started} ms\n`,
-  );
+  return { raw, infos, labels, from, via, dstOf, init };
+}
 
-  // Out-edges per state, then BFS from the initial state, skipping reads and
-  // states whose memo holds the model's "full" (the code has no task bound).
+// Out-edges per state, and the BFS tree from the initial state.
+type Search = {
+  readonly out: number[][];
+  readonly parent: Int32Array;
+  readonly depth: Int32Array;
+};
+
+// BFS from the initial state, skipping reads and states whose memo holds the
+// model's "full" (the code has no task bound).
+function search(g: Graph): Search {
+  const { raw, infos, labels, from, via, dstOf, init } = g;
   const out: number[][] = raw.map(() => []);
   for (let j = 0; j < from.length; j += 1) {
     const src = from[j] ?? -1;
@@ -378,18 +411,24 @@ async function main(): Promise<void> {
       queue.push(d);
     }
   }
-  const pathTo = (s: number): number[] => {
-    const edges: number[] = [];
-    let at = s;
-    while ((parent[at] ?? -1) >= 0) {
-      const j = parent[at] ?? 0;
-      edges.unshift(j);
-      at = from[j] ?? 0;
-    }
-    return edges;
-  };
+  return { out, parent, depth };
+}
 
-  // The classes and their shortest examples.
+function pathTo(g: Graph, found: Search, s: number): number[] {
+  const edges: number[] = [];
+  let at = s;
+  while ((found.parent[at] ?? -1) >= 0) {
+    const j = found.parent[at] ?? 0;
+    edges.unshift(j);
+    at = g.from[j] ?? 0;
+  }
+  return edges;
+}
+
+// The classes and their shortest examples.
+function chooseClasses(g: Graph, found: Search): Map<string, number> {
+  const { infos, labels, from, via, dstOf } = g;
+  const { depth } = found;
   const chosen = new Map<string, number>();
   for (let j = 0; j < from.length; j += 1) {
     const s = from[j] ?? -1;
@@ -409,36 +448,54 @@ async function main(): Promise<void> {
     if (best === undefined || (depth[s] ?? 0) < (depth[from[best] ?? 0] ?? 0))
       chosen.set(key, j);
   }
-  const stateOf = (s: number): Record<string, Value> =>
-    parseState(raw[s] ?? "");
-  const continuation = (d: number, finish: string): number[] => {
-    // From an open transaction: Commit then finish, or Crash.
-    const pick = (s: number, label: string): number | undefined =>
-      (out[s] ?? []).find((j) => labels[via[j] ?? 0] === label);
-    if (finish === "Crash") {
-      const c = pick(d, "Crash");
-      return c === undefined ? [] : [c];
-    }
-    const commit = pick(d, "Commit");
-    if (commit === undefined) return [];
-    const done = pick(dstOf[commit] ?? 0, finish);
-    return done === undefined ? [commit] : [commit, done];
-  };
-  const paths: { id: string; edges: number[] }[] = [];
+  return chosen;
+}
+
+// From an open transaction: Commit then finish, or Crash.
+function continuation(
+  g: Graph,
+  found: Search,
+  d: number,
+  finish: string,
+): number[] {
+  const pick = (s: number, label: string): number | undefined =>
+    (found.out[s] ?? []).find((j) => g.labels[g.via[j] ?? 0] === label);
+  if (finish === "Crash") {
+    const c = pick(d, "Crash");
+    return c === undefined ? [] : [c];
+  }
+  const commit = pick(d, "Commit");
+  if (commit === undefined) return [];
+  const done = pick(g.dstOf[commit] ?? 0, finish);
+  return done === undefined ? [commit] : [commit, done];
+}
+
+type ModelPath = { id: string; edges: number[] };
+
+function classPaths(
+  g: Graph,
+  found: Search,
+  chosen: Map<string, number>,
+): ModelPath[] {
+  const paths: ModelPath[] = [];
   for (const [key, j] of chosen) {
-    const prefix = pathTo(from[j] ?? 0);
-    const d = dstOf[j] ?? 0;
-    if (infos[d]?.pendOk === true)
+    const prefix = pathTo(g, found, g.from[j] ?? 0);
+    const d = g.dstOf[j] ?? 0;
+    if (g.infos[d]?.pendOk === true)
       for (const finish of ["Reply", "LoseReply", "Crash"])
         paths.push({
           id: `${key} / ${finish}`,
-          edges: [...prefix, j, ...continuation(d, finish)],
+          edges: [...prefix, j, ...continuation(g, found, d, finish)],
         });
     else paths.push({ id: key, edges: [...prefix, j] });
   }
-  // Drop paths that are prefixes of longer ones.
+  return paths;
+}
+
+// Drop paths that are prefixes of longer ones. Sorts the given list.
+function longestPaths(paths: ModelPath[]): ModelPath[] {
   paths.sort((a, b) => b.edges.length - a.edges.length);
-  const kept: typeof paths = [];
+  const kept: ModelPath[] = [];
   const seen = new Set<string>();
   for (const path of paths) {
     const signature = path.edges.join(",");
@@ -447,85 +504,144 @@ async function main(): Promise<void> {
     for (let n = 1; n <= path.edges.length; n += 1)
       seen.add(path.edges.slice(0, n).join(","));
   }
-  const lines2: string[] = [];
-  const initial = stateOf(init);
+  return kept;
+}
+
+function stateOf(g: Graph, s: number): Record<string, Value> {
+  return parseState(g.raw[s] ?? "");
+}
+
+function pathLines(g: Graph, kept: readonly ModelPath[]): string[] {
+  const lines: string[] = [];
+  const initial = stateOf(g, g.init);
   for (const path of kept) {
     const moves = path.edges.map((j) => ({
-      label: labels[via[j] ?? 0] ?? "",
-      state: stateOf(dstOf[j] ?? 0),
+      label: g.labels[g.via[j] ?? 0] ?? "",
+      state: stateOf(g, g.dstOf[j] ?? 0),
     }));
     const { steps, unreplayable } = codeSteps(initial, moves);
     if (unreplayable !== null)
       throw new Error(`export: ${path.id}: ${unreplayable}`);
-    lines2.push(JSON.stringify({ id: path.id, steps }));
+    lines.push(JSON.stringify({ id: path.id, steps }));
   }
+  return lines;
+}
 
-  // The planted bugs' counterexamples.
+// The states of a TLC counterexample log.
+function bugStates(textAll: string): Move[] {
+  const blocks = textAll.split(/^State \d+: /mu).slice(1);
+  return blocks.map((block) => {
+    const header =
+      /^<(.*?)(?: line \d+, col \d+ to line \d+, col \d+ of module \w+)?>\n/su.exec(
+        block,
+      );
+    const body = block.slice(header?.[0].length ?? 0).split(/\n\n/u)[0] ?? "";
+    return {
+      label: (header?.[1] ?? "").replace(/\s+/gu, " "),
+      state: parseState(body),
+    };
+  });
+}
+
+// The first model step that the correct graph does not have.
+function firstWrongMove(
+  g: Graph,
+  found: Search,
+  viewIndex: Map<string, number>,
+  first: Move,
+  moves: readonly Move[],
+): number {
+  let wrongMove = -1;
+  let previous = infoOf(first.state);
+  for (let m = 0; m < moves.length; m += 1) {
+    const move = moves[m];
+    if (move === undefined) break;
+    const next = infoOf(move.state);
+    const s = viewIndex.get(previous.view);
+    const d = viewIndex.get(next.view);
+    const label = move.label.replace(/ /gu, "").replace(/\|->/gu, " |-> ");
+    const found2 =
+      s !== undefined &&
+      d !== undefined &&
+      (found.out[s] ?? []).some(
+        (j) =>
+          g.dstOf[j] === d &&
+          (g.labels[g.via[j] ?? 0] ?? "").replace(/\s+/gu, "") ===
+            label.replace(/\s+/gu, ""),
+      );
+    if (!found2 && !(s !== undefined && d === s)) {
+      wrongMove = m;
+      break;
+    }
+    previous = next;
+  }
+  return wrongMove;
+}
+
+// The line for one planted bug's counterexample, or null for an empty log.
+function bugLine(
+  g: Graph,
+  found: Search,
+  viewIndex: Map<string, number>,
+  file: string,
+  textAll: string,
+): string | null {
+  const name = /b1-bug-(\w+)/u.exec(file)?.[1] ?? file;
+  const rule = /Invariant (\w+) is violated/u.exec(textAll)?.[1] ?? "?";
+  const states = bugStates(textAll);
+  const first = states[0];
+  if (first === undefined) return null;
+  const moves = states.slice(1);
+  const wrongMove = firstWrongMove(g, found, viewIndex, first, moves);
+  const { steps, ends, unreplayable } = codeSteps(first.state, moves);
+  const failAt = ends.findIndex((end) => end >= wrongMove);
+  return JSON.stringify({
+    id: `bug ${name}`,
+    bug: name,
+    rule,
+    failAt:
+      unreplayable === null ? (failAt < 0 ? steps.length - 1 : failAt) : null,
+    unreplayable,
+    steps,
+  });
+}
+
+// The planted bugs' counterexamples.
+async function bugLines(
+  g: Graph,
+  found: Search,
+  bugLogs: readonly string[],
+): Promise<string[]> {
+  const lines: string[] = [];
   const viewIndex = new Map<string, number>();
-  infos.forEach((info, index) => viewIndex.set(info.view, index));
+  g.infos.forEach((info, index) => viewIndex.set(info.view, index));
   for (const file of bugLogs) {
     const { readFileSync } = await import("node:fs");
-    const textAll = readFileSync(file, "utf8");
-    const name = /b1-bug-(\w+)/u.exec(file)?.[1] ?? file;
-    const rule = /Invariant (\w+) is violated/u.exec(textAll)?.[1] ?? "?";
-    const blocks = textAll.split(/^State \d+: /mu).slice(1);
-    const states = blocks.map((block) => {
-      const header =
-        /^<(.*?)(?: line \d+, col \d+ to line \d+, col \d+ of module \w+)?>\n/su.exec(
-          block,
-        );
-      const body = block.slice(header?.[0].length ?? 0).split(/\n\n/u)[0] ?? "";
-      return {
-        label: (header?.[1] ?? "").replace(/\s+/gu, " "),
-        state: parseState(body),
-      };
-    });
-    const first = states[0];
-    if (first === undefined) continue;
-    const moves = states.slice(1);
-    // The first model step that the correct graph does not have.
-    let wrongMove = -1;
-    let previous = infoOf(first.state);
-    for (let m = 0; m < moves.length; m += 1) {
-      const move = moves[m];
-      if (move === undefined) break;
-      const next = infoOf(move.state);
-      const s = viewIndex.get(previous.view);
-      const d = viewIndex.get(next.view);
-      const label = move.label.replace(/ /gu, "").replace(/\|->/gu, " |-> ");
-      const found =
-        s !== undefined &&
-        d !== undefined &&
-        (out[s] ?? []).some(
-          (j) =>
-            dstOf[j] === d &&
-            (labels[via[j] ?? 0] ?? "").replace(/\s+/gu, "") ===
-              label.replace(/\s+/gu, ""),
-        );
-      if (!found && !(s !== undefined && d === s)) {
-        wrongMove = m;
-        break;
-      }
-      previous = next;
-    }
-    const { steps, ends, unreplayable } = codeSteps(first.state, moves);
-    const failAt = ends.findIndex((end) => end >= wrongMove);
-    lines2.push(
-      JSON.stringify({
-        id: `bug ${name}`,
-        bug: name,
-        rule,
-        failAt:
-          unreplayable === null
-            ? failAt < 0
-              ? steps.length - 1
-              : failAt
-            : null,
-        unreplayable,
-        steps,
-      }),
-    );
+    const line = bugLine(g, found, viewIndex, file, readFileSync(file, "utf8"));
+    if (line !== null) lines.push(line);
   }
+  return lines;
+}
+
+async function main(): Promise<void> {
+  const [dotFile, outFile, ...bugLogs] = process.argv.slice(2);
+  if (dotFile === undefined || outFile === undefined) {
+    process.stderr.write(
+      "usage: bun src/hub/sim/tla/export.ts <dot> <out.jsonl> [bug logs...]\n",
+    );
+    process.exit(2);
+  }
+  const started = Date.now();
+  const g = await readGraph(dotFile);
+  process.stderr.write(
+    `read ${g.raw.length} states, ${g.from.length} edges in ${Date.now() - started} ms\n`,
+  );
+  const found = search(g);
+  const chosen = chooseClasses(g, found);
+  const paths = classPaths(g, found, chosen);
+  const kept = longestPaths(paths);
+  const lines2 = pathLines(g, kept);
+  lines2.push(...(await bugLines(g, found, bugLogs)));
   writeFileSync(outFile, `${lines2.join("\n")}\n`);
   process.stderr.write(
     `classes ${chosen.size}, paths ${kept.length} (of ${paths.length}), bugs ${bugLogs.length}, ` +
