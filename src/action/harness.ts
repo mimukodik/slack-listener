@@ -39,6 +39,7 @@ import {
   RpcSerialization,
 } from "effect/rpc";
 
+import { type Assert, assertionFor } from "../assert.ts";
 import {
   type AnyAction,
   type Policy,
@@ -134,9 +135,7 @@ const mcpInternalError =
   "Tool execution failed due to an internal server error.";
 const mcpInvalidParams = "Invalid parameters for tool";
 
-function assert(condition: boolean, message: string): asserts condition {
-  if (!condition) throw new Error(`harness: ${message}`);
-}
+const assert: Assert = assertionFor("harness: ");
 
 // The status the error-mapping rule gives an error: the one it declares.
 function statusOf(schema: ErrorSchema): number {
@@ -284,9 +283,11 @@ function fromMcp(
   if (result.isError !== true)
     return { kind: "success", value: result.structuredContent };
   const [first] = result.content;
+  assert(first !== undefined, "a tool error without content");
+  assert("text" in first, "a tool error whose content has no text");
   assert(
-    first !== undefined && "text" in first && typeof first.text === "string",
-    "a tool error without text",
+    typeof first.text === "string",
+    "a tool error whose text is not a string",
   );
   const text = first.text;
   if (text === mcpInternalError) return { kind: "defect" };
@@ -528,10 +529,8 @@ const callWorld = (parts: CallParts, input: Call): Effect.Effect<Observation> =>
       parts;
     const action = byName.get(input.action);
     const codec = codecs.get(input.action);
-    assert(
-      action !== undefined && codec !== undefined,
-      `no action ${input.action}`,
-    );
+    assert(action !== undefined, `no action ${input.action}`);
+    assert(codec !== undefined, `no codec for action ${input.action}`);
     switch (input.surface) {
       case "direct": {
         const decoded = Schema.decodeUnknownExit(action.inputSchema)(

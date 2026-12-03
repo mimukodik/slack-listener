@@ -15,6 +15,7 @@ import {
 import { FetchHttpClient } from "effect/http";
 import { Socket } from "effect/socket";
 
+import { type Assert, assertionFor } from "../assert.ts";
 import type { ListenerConfig } from "../config.ts";
 import type { Delivery } from "../core.ts";
 import { isKeyedObject } from "../guard.ts";
@@ -216,9 +217,7 @@ const actionNames: readonly string[] = alphabet;
 const isAction = (value: string): value is Action =>
   actionNames.includes(value);
 
-function assert(condition: boolean, message: string): asserts condition {
-  if (!condition) throw new Error(`simulated world: ${message}`);
-}
+const assert: Assert = assertionFor("simulated world: ");
 
 // The Web API calls the sampled world's faults can fail: reads of history and
 // replies other than a thread parent's one-message read, reaction calls and

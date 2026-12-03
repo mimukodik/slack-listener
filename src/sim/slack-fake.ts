@@ -1,3 +1,4 @@
+import { type Assert, assertionFor } from "../assert.ts";
 import { compareTs, type SlackMessage } from "../slack.ts";
 
 export type AuthorLabel =
@@ -82,9 +83,7 @@ export interface StoredMessage {
   editMissed?: boolean;
 }
 
-function assert(condition: boolean, message: string): asserts condition {
-  if (!condition) throw new Error(`fake Slack: ${message}`);
-}
+const assert: Assert = assertionFor("fake Slack: ");
 
 function channelOf(message: SlackMessage): string {
   assert(message.channel !== undefined, `message ${message.ts} has no channel`);

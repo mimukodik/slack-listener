@@ -18,6 +18,8 @@
 // iron-proxy, which adds the credential on the wire.
 import { Context, Effect, Schema } from "effect";
 
+import { type Assert, assertionFor } from "../assert.ts";
+
 export type Kind = "query" | "mutation";
 
 // A schema that needs no services to decode or encode: what an action's
@@ -148,9 +150,7 @@ export type AnyAction<R = never> = Action<
 
 const namePattern = /^[a-z][A-Za-z0-9]{0,63}$/;
 
-function assert(condition: boolean, message: string): asserts condition {
-  if (!condition) throw new Error(`action: ${message}`);
-}
+const assert: Assert = assertionFor("action: ");
 
 export function defineAction<
   const Name extends string,
@@ -173,8 +173,12 @@ export function defineAction<
     `${definition.name}: an error tag is declared twice`,
   );
   assert(
-    !tags.includes("Unauthenticated") && !tags.includes("NotAllowed"),
-    `${definition.name}: declares a refusal every action already has`,
+    !tags.includes("Unauthenticated"),
+    `${definition.name}: declares Unauthenticated, which every action already has`,
+  );
+  assert(
+    !tags.includes("NotAllowed"),
+    `${definition.name}: declares NotAllowed, which every action already has`,
   );
   return {
     ...definition,

@@ -12,6 +12,7 @@ import type { Exit } from "effect";
 import type { Fiber } from "effect/Fiber";
 import type { Scheduler, SchedulerDispatcher } from "effect/Scheduler";
 
+import { type Assert, assertionFor } from "../assert.ts";
 import { Choices } from "./choices.ts";
 
 export type Limits = {
@@ -50,9 +51,7 @@ const halvingsMax = 11;
 // Process epochs start at 1; timers of the world carry 0.
 const worldEpoch = 0;
 
-function assert(condition: boolean, message: string): asserts condition {
-  if (!condition) throw new Error(`simulation runtime: ${message}`);
-}
+const assert: Assert = assertionFor("simulation runtime: ");
 
 export class SimRuntime {
   readonly choices: Choices;
@@ -107,7 +106,8 @@ export class SimRuntime {
     fire: () => void,
     owner: "process" | "world" = "process",
   ): () => void {
-    assert(Number.isFinite(delayMs) && delayMs >= 0, `bad delay ${delayMs}`);
+    assert(Number.isFinite(delayMs), `delay is not finite: ${delayMs}`);
+    assert(delayMs >= 0, `delay is negative: ${delayMs}`);
     this.seq += 1;
     const timer: Timer = {
       atMs:
@@ -202,7 +202,8 @@ export class SimRuntime {
   // Laptop sleep parks only the process. World actions keep running; timers
   // whose deadlines pass during sleep become runnable together at wake-up.
   pause(durationMs: number): void {
-    assert(Number.isFinite(durationMs) && durationMs > 0, "bad sleep duration");
+    assert(Number.isFinite(durationMs), "sleep duration is not finite");
+    assert(durationMs > 0, "sleep duration is not positive");
     const until = this.nowMsValue + durationMs;
     this.pausedUntilMs = Math.max(this.pausedUntilMs, until);
     this.timers = this.timers.map((timer) =>
@@ -223,7 +224,8 @@ export class SimRuntime {
 
   private turnBudget(): number {
     const budget = opsPerTurnMax >> this.choices.int(halvingsMax + 1);
-    assert(budget >= 1 && budget <= opsPerTurnMax, `bad budget ${budget}`);
+    assert(budget >= 1, `budget is below one: ${budget}`);
+    assert(budget <= opsPerTurnMax, `budget is above the limit: ${budget}`);
     return budget;
   }
 
@@ -276,7 +278,8 @@ export class SimRuntime {
   // one macrotask the host enters, because a drain inside a microtask does
   // nothing. The host is the only thing taken from the real process.
   async run(limits: Limits, host: SimHost): Promise<Outcome<unknown, unknown>> {
-    assert(limits.stepsMax > 0 && limits.timeMsMax > 0, "limits not positive");
+    assert(limits.stepsMax > 0, "step limit is not positive");
+    assert(limits.timeMsMax > 0, "time limit is not positive");
     return host.enter(() => {
       try {
         return this.loop(limits, host);
