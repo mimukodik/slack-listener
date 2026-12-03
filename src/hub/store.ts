@@ -212,6 +212,13 @@ const headOf = (sql: SqlClient.SqlClient) =>
     })),
   );
 
+// What a write needs: the client, and the head query, built once when the
+// store is made.
+type Writer = {
+  readonly sql: SqlClient.SqlClient;
+  readonly head: ReturnType<typeof headOf>;
+};
+
 const eventOf = (
   cursor: number,
   taskId: string,
@@ -222,13 +229,13 @@ const eventOf = (
 
 // A fresh request, decided and applied.
 const apply = (
-  sql: SqlClient.SqlClient,
+  { sql, head }: Writer,
   principal: string,
   request: Request,
   now: number,
 ) =>
   Effect.gen(function* () {
-    const { cursor, lastAt } = yield* headOf(sql);
+    const { cursor, lastAt } = yield* head;
     switch (request._tag) {
       case "create": {
         const change = {
@@ -269,12 +276,13 @@ const apply = (
   });
 
 const execute = (
-  sql: SqlClient.SqlClient,
+  writer: Writer,
   principal: string,
   requestKey: string,
   request: Request,
 ) =>
   Effect.gen(function* () {
+    const { sql } = writer;
     const fingerprint = canonical(request);
     const answer = yield* sql.withTransaction(
       Effect.gen(function* () {
@@ -291,7 +299,7 @@ const execute = (
           return first.request === fingerprint
             ? yield* Schema.decodeEffect(answerJson)(first.answer)
             : undefined;
-        const fresh = yield* apply(sql, principal, request, now);
+        const fresh = yield* apply(writer, principal, request, now);
         yield* sql`INSERT INTO hub_requests (principal, request_key, request, answer) VALUES
             (${principal}, ${requestKey}, ${fingerprint}, ${Schema.encodeSync(answerJson)(fresh)})`;
         return fresh;
@@ -375,10 +383,11 @@ const waitingOn = (
 const makeStore = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   for (const statement of schema) yield* sql.unsafe(statement);
+  const writer: Writer = { sql, head: headOf(sql) };
 
   return TaskStore.of({
     execute: (principal, requestKey, request) =>
-      execute(sql, principal, requestKey, request),
+      execute(writer, principal, requestKey, request),
     get: (taskId) => get(sql, taskId),
     events: (after, limit) => events(sql, after, limit),
     waitingOn: (principal, limit) => waitingOn(sql, principal, limit),

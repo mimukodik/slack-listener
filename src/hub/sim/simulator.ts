@@ -720,21 +720,25 @@ type HubRunOptions = {
 // One simulated run: the runtime, the driver and the cells the process, its
 // crashes and its restarts share.
 class HubRun {
-  private readonly steps: number;
+  private readonly options: HubRunOptions;
   private readonly runtime: SimRuntime;
   private readonly driver: Driver;
   private readonly moded: boolean;
-  private readonly disk = new Disk();
+  private readonly disk: Disk;
   // Connections live in the world's scope: a crashed process abandons its
   // own, and they close only when the run ends.
-  private readonly connections = Effect.runSync(Scope.make());
+  private readonly connections: Scope.Closeable;
   private readonly state: { file: string; crashing: boolean };
 
+  // The runtime comes first: it refuses a bad seed before the disk makes
+  // its directory.
   constructor(options: HubRunOptions) {
-    this.steps = options.steps;
+    this.options = options;
     this.runtime = new SimRuntime(options.seed, [], startMs, false);
     this.driver = new Driver(this.runtime, options.steps, options.mode);
     this.moded = options.mode !== undefined;
+    this.disk = new Disk();
+    this.connections = Effect.runSync(Scope.make());
     this.state = { file: this.disk.fresh(), crashing: false };
   }
 
@@ -754,7 +758,7 @@ class HubRun {
     const { runtime, driver, state } = this;
     if (this.moded || !driver.crashable) return;
     runtime.at(
-      runtime.choices.int(this.steps * 150) + 1,
+      runtime.choices.int(this.options.steps * 150) + 1,
       () => {
         if (!driver.crashable || state.crashing) return;
         this.restart("timer");

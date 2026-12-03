@@ -911,6 +911,7 @@ export function runShell(
       const connection = yield* FiberHandle.make<void, never>();
       const tasks = yield* FiberSet.make<void, never>();
       const enrichment = new Enrichment(config, api);
+      const state = initialState(config.core);
       const freshBackoff = makeFreshBackoff(config);
       const sh: Shell = {
         config,
@@ -929,7 +930,7 @@ export function runShell(
           connection: yield* freshBackoff,
           delivery: yield* freshBackoff,
         },
-        state: initialState(config.core),
+        state,
         live: null,
       };
       const stepping = stepOnce(sh);
