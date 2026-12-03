@@ -85,9 +85,23 @@ type Visit = {
   readonly message: SlackMessage;
   readonly parent: number;
   readonly slot: "message" | "previous_message" | undefined;
+  readonly stamps: readonly string[];
   inner: number | undefined;
   previous: number | undefined;
 };
+
+// The timestamps one message holds, read in the order the first pass read them.
+function stampsOf(message: SlackMessage): string[] {
+  const found: string[] = [];
+  for (const value of [
+    message.ts,
+    message.thread_ts,
+    message.latest_reply,
+    message.edited?.ts,
+  ])
+    if (value !== undefined) found.push(value);
+  return found;
+}
 
 // Every message of an event, outer first, each message's own `message` before
 // its `previous_message`, found with a work list: the type allows any depth.
@@ -99,6 +113,7 @@ function visitAll(event: SlackMessage): Visit[] {
     message: event,
     parent: -1,
     slot: undefined,
+    stamps: stampsOf(event),
     inner: undefined,
     previous: undefined,
   };
@@ -119,14 +134,19 @@ function visitAll(event: SlackMessage): Visit[] {
     if (parent !== undefined && visit.slot === "previous_message")
       parent.previous = at;
     stack.push({ leaving: visit.message });
-    for (const slot of ["previous_message", "message"] as const) {
-      const message = visit.message[slot];
+    const inner = visit.message.message;
+    const previous = visit.message.previous_message;
+    for (const [slot, message] of [
+      ["previous_message", previous],
+      ["message", inner],
+    ] as const) {
       if (message !== undefined)
         stack.push({
           visit: {
             message,
             parent: at,
             slot,
+            stamps: stampsOf(message),
             inner: undefined,
             previous: undefined,
           },
@@ -139,14 +159,7 @@ function visitAll(event: SlackMessage): Visit[] {
 // Timestamps are renumbered in their real order, so a reply stays after its parent.
 function renumber(visits: readonly Visit[]): (value: string) => string {
   const found = new Set<string>();
-  for (const { message } of visits)
-    for (const value of [
-      message.ts,
-      message.thread_ts,
-      message.latest_reply,
-      message.edited?.ts,
-    ])
-      if (value !== undefined) found.add(value);
+  for (const { stamps } of visits) for (const value of stamps) found.add(value);
   const order = [...found].sort((a, b) => Number(a) - Number(b));
   return (value) =>
     `1794900000.${String(order.indexOf(value) + 1).padStart(6, "0")}`;
