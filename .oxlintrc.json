@@ -411,20 +411,6 @@
       }
     },
     {
-      "files": [
-        "src/sim/world.ts",
-        "src/sim/checker.ts",
-        "src/sim/pool.ts",
-        "src/hub/sim/simulator.ts",
-        "src/hub/sim/tla/export.ts",
-        "src/hub/sim/tla/tla-value.ts",
-        "src/action/harness.ts"
-      ],
-      "rules": {
-        "max-lines-per-function": "off"
-      }
-    },
-    {
       "files": ["src/sim/conformance/import.ts", "src/hub/sim/replay.ts"],
       "rules": {
         "typescript/consistent-type-assertions": "off"
