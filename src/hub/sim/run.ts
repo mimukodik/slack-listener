@@ -6,17 +6,38 @@ import {
   runHubSimulation,
 } from "./simulator.ts";
 
+function addCoverage(a: HubCoverage, c: HubCoverage): HubCoverage {
+  return {
+    calls: a.calls + c.calls,
+    events: a.events + c.events,
+    crashes: a.crashes + c.crashes,
+    crashesInTransaction: a.crashesInTransaction + c.crashesInTransaction,
+    crashesCommittedUnanswered:
+      a.crashesCommittedUnanswered + c.crashesCommittedUnanswered,
+    lapsedReclaimed: a.lapsedReclaimed + c.lapsedReclaimed,
+    staleHolderRefused: a.staleHolderRefused + c.staleHolderRefused,
+    repeatedKeys: a.repeatedKeys + c.repeatedKeys,
+    reusedKeys: a.reusedKeys + c.reusedKeys,
+    inputRoundTrips: a.inputRoundTrips + c.inputRoundTrips,
+    wrongAnswerers: a.wrongAnswerers + c.wrongAnswerers,
+    notAnOption: a.notAnOption + c.notAnOption,
+    eventReads: a.eventReads + c.eventReads,
+    inboxHits: a.inboxHits + c.inboxHits,
+    sharedKeys: a.sharedKeys + c.sharedKeys,
+    finals: a.finals + c.finals,
+  };
+}
+
 export async function runHubSeeds(
   seeds: number,
   steps: number,
 ): Promise<{ failures: string[]; coverage: HubCoverage }> {
   const failures: string[] = [];
-  const coverage = emptyCoverage();
+  let coverage = emptyCoverage();
   for (let seed = 1; seed <= seeds; seed += 1) {
     const result = await runHubSimulation({ seed, steps });
     if (!result.ok) failures.push(`seed ${seed}: ${result.failure}`);
-    for (const key of Object.keys(coverage) as (keyof HubCoverage)[])
-      coverage[key] += result.coverage[key];
+    coverage = addCoverage(coverage, result.coverage);
   }
   return { failures, coverage };
 }

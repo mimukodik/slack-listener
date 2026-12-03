@@ -4,8 +4,9 @@
 // Runs are independent, so the tree splits across worker threads: the main
 // thread runs every sequence shorter than the split and hands the subtrees
 // below it to a pool, one root at a time (BER-2207).
+import { isKeyedObject, numberAt } from "../guard.ts";
 import { defaultWorkers, runPool } from "./pool.ts";
-import { type Action, World, alphabet } from "./world.ts";
+import { World, alphabet } from "./world.ts";
 
 export { alphabet, type Action } from "./world.ts";
 
@@ -114,12 +115,12 @@ export async function explore(
 
 // The order a single depth-first run visits sequences in: alphabet order per
 // action, a prefix before its extensions.
-const rank = new Map<string, number>(alphabet.map((action, i) => [action, i]));
+const rank = new Map<string | undefined, number>(
+  alphabet.map((action, i) => [action, i]),
+);
 function visitingOrder(left: string, right: string): number {
   for (let i = 0; i < Math.min(left.length, right.length); i += 1) {
-    const difference =
-      (rank.get(left[i] as Action) ?? -1) -
-      (rank.get(right[i] as Action) ?? -1);
+    const difference = (rank.get(left[i]) ?? -1) - (rank.get(right[i]) ?? -1);
     if (difference !== 0) return difference;
   }
   return left.length - right.length;
@@ -128,10 +129,52 @@ function visitingOrder(left: string, right: string): number {
 function add(into: ExhaustiveResult, part: ExhaustiveResult): void {
   into.sequences += part.sequences;
   into.violations.push(...part.violations);
-  for (const key of Object.keys(
-    into.coverage,
-  ) as (keyof ExhaustiveResult["coverage"])[])
-    into.coverage[key] += part.coverage[key];
+  const a = into.coverage;
+  const c = part.coverage;
+  into.coverage = {
+    possibleDuplicates: a.possibleDuplicates + c.possibleDuplicates,
+    deliveredByCatchUp: a.deliveredByCatchUp + c.deliveredByCatchUp,
+    editsDelivered: a.editsDelivered + c.editsDelivered,
+    repliesUnderOwnAgent: a.repliesUnderOwnAgent + c.repliesUnderOwnAgent,
+    seenMarksRemoved: a.seenMarksRemoved + c.seenMarksRemoved,
+    doneMarks: a.doneMarks + c.doneMarks,
+    failedReactionCalls: a.failedReactionCalls + c.failedReactionCalls,
+    failedReads: a.failedReads + c.failedReads,
+  };
+}
+
+// A subtree's result as a worker sent it, checked field by field.
+function decodeResult(answer: unknown): ExhaustiveResult {
+  if (!isKeyedObject(answer)) throw new Error("a result is not an object");
+  const covered = answer["coverage"];
+  const found: unknown = answer["violations"];
+  if (!isKeyedObject(covered) || !Array.isArray(found))
+    throw new Error("a result lacks its coverage or violations");
+  const violations: ExhaustiveResult["violations"] = [];
+  for (const each of found) {
+    if (
+      !isKeyedObject(each) ||
+      typeof each["sequence"] !== "string" ||
+      typeof each["reason"] !== "string"
+    )
+      throw new Error("a violation is not a sequence and a reason");
+    violations.push({ sequence: each["sequence"], reason: each["reason"] });
+  }
+  return {
+    bound: numberAt(answer, "bound"),
+    sequences: numberAt(answer, "sequences"),
+    violations,
+    coverage: {
+      possibleDuplicates: numberAt(covered, "possibleDuplicates"),
+      deliveredByCatchUp: numberAt(covered, "deliveredByCatchUp"),
+      editsDelivered: numberAt(covered, "editsDelivered"),
+      repliesUnderOwnAgent: numberAt(covered, "repliesUnderOwnAgent"),
+      seenMarksRemoved: numberAt(covered, "seenMarksRemoved"),
+      doneMarks: numberAt(covered, "doneMarks"),
+      failedReactionCalls: numberAt(covered, "failedReactionCalls"),
+      failedReads: numberAt(covered, "failedReads"),
+    },
+  };
 }
 
 // workers above 1 split the tree across that many threads; the result is the
@@ -152,7 +195,8 @@ export async function runExhaustive(
     root,
     bound,
   }));
-  for (const part of await runPool(tasks, workers)) add(result, part);
+  for (const part of await runPool(tasks, workers, decodeResult))
+    add(result, part);
   result.violations.sort((left, right) =>
     visitingOrder(left.sequence, right.sequence),
   );

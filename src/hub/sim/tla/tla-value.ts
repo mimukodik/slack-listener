@@ -70,7 +70,11 @@ export function parseValue(source: string): Value {
       take(")");
       return inner;
     }
-    if (next.startsWith('"')) return JSON.parse(next) as string;
+    if (next.startsWith('"')) {
+      const text: unknown = JSON.parse(next);
+      if (typeof text !== "string") throw new Error(`not a string: ${next}`);
+      return text;
+    }
     if (/^-?\d+$/u.test(next)) return Number(next);
     if (next === "TRUE") return true;
     if (next === "FALSE") return false;

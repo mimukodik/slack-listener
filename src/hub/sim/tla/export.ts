@@ -22,14 +22,16 @@
 import { createReadStream, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-import { type Alpha, compactOf } from "../alpha.ts";
+import { type Alpha, type AlphaMemo, compactOf } from "../alpha.ts";
 import { parseState, parseValue, type Value } from "./tla-value.ts";
 
 type Rec = { readonly [key: string]: Value };
+const isSeq = (value: Value | undefined): value is readonly Value[] =>
+  Array.isArray(value);
 const rec = (value: Value | undefined): Rec =>
-  typeof value === "object" && !Array.isArray(value) ? (value as Rec) : {};
+  typeof value === "object" && !isSeq(value) ? value : {};
 const seq = (value: Value | undefined): readonly Value[] =>
-  Array.isArray(value) ? (value as readonly Value[]) : [];
+  isSeq(value) ? value : [];
 // A scalar's text: model values, strings, numbers and booleans.
 const str = (value: Value | undefined): string =>
   typeof value === "object" ? JSON.stringify(value) : String(value);
@@ -48,33 +50,46 @@ type Info = {
 const unescape = (text: string): string =>
   text.replace(/\\(.)/gu, (_m, c: string) => (c === "n" ? "\n" : c));
 
-const alphaOf = (state: Record<string, Value>) =>
-  compactOf(rawAlpha(state) as unknown as Alpha);
+// A number the model holds in a field that is always a Nat.
+const count = (value: Value | undefined): number => {
+  if (typeof value !== "number")
+    throw new Error(`tla export: expected a number, found ${str(value)}`);
+  return value;
+};
 
-function rawAlpha(state: Record<string, Value>) {
+const alphaOf = (state: Record<string, Value>) => compactOf(rawAlpha(state));
+
+function rawAlpha(state: Record<string, Value>): Alpha {
   const task = rec(seq(state["task"])[0]);
   const log = seq(state["log"]).map((each) => {
     const e = rec(each);
     return {
-      t: e["t"],
-      kind: e["kind"],
-      actor: e["actor"],
-      key: e["key"],
-      arg: e["arg"],
-      to: e["to"],
+      t: count(e["t"]),
+      kind: str(e["kind"]),
+      actor: str(e["actor"]),
+      key: str(e["key"]),
+      arg: str(e["arg"]),
+      to: str(e["to"]),
     };
   });
-  const memo: Record<string, Value> = {};
+  const memo: Record<string, AlphaMemo> = {};
   for (const [p, keys] of Object.entries(rec(state["memo"])))
-    for (const [k, entry] of Object.entries(rec(keys)))
-      if (entry !== "Nil") memo[`${p} ${k}`] = entry;
+    for (const [k, entry] of Object.entries(rec(keys))) {
+      if (entry === "Nil") continue;
+      const inp = rec(rec(entry)["inp"]);
+      const ans = rec(rec(entry)["ans"]);
+      memo[`${p} ${k}`] = {
+        inp: { op: str(inp["op"]), t: count(inp["t"]), arg: str(inp["arg"]) },
+        ans: { code: str(ans["code"]), t: count(ans["t"]) },
+      };
+    }
   return {
     task: {
-      st: task["st"],
-      creator: task["creator"],
-      holder: task["holder"],
-      left: task["left"],
-      waitOn: task["waitOn"],
+      st: str(task["st"]),
+      creator: str(task["creator"]),
+      holder: str(task["holder"]),
+      left: count(task["left"]),
+      waitOn: str(task["waitOn"]),
     },
     log,
     memo,

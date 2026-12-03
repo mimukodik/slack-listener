@@ -23,6 +23,7 @@ import {
   type ListenerConfig,
 } from "./config.ts";
 import { channelInstructions, renderDelivery } from "./format.ts";
+import { errorCode, errorStderr } from "./guard.ts";
 import { makeLog, type Log } from "./log.ts";
 import { ChannelServer } from "./mcp.ts";
 import { runListener } from "./program.ts";
@@ -49,7 +50,7 @@ function readToken(reference: string, expectedPrefix: string): string {
   } catch (error) {
     throw new Error(
       `op read ${reference} failed: ` +
-        `${redact(String((error as { stderr?: string }).stderr ?? message(error))).trim()}`,
+        `${redact(String(errorStderr(error) ?? message(error))).trim()}`,
     );
   }
   if (!value.startsWith(expectedPrefix))
@@ -62,7 +63,7 @@ function processAlive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    return errorCode(error) === "EPERM";
   }
 }
 
@@ -75,7 +76,7 @@ function takeLock(path: string): () => void {
       writeFileSync(path, String(process.pid), { flag: "wx", mode: 0o600 });
       return () => rmSync(path, { force: true });
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (errorCode(error) !== "EEXIST") throw error;
     }
     const holder = Number.parseInt(readFileSync(path, "utf8").trim(), 10);
     if (

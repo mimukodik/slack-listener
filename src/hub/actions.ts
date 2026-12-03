@@ -70,13 +70,17 @@ type ErrorClass = ErrorSchema & { readonly identifier: string };
 function narrowed<const Errors extends ReadonlyArray<ErrorClass>>(
   errors: Errors,
 ) {
-  const tags = new Set(errors.map((error) => error.identifier));
+  const checks = errors.map((schema) => Schema.is(schema));
+  const declared = (
+    error: Refusal | RequestKeyReused,
+  ): error is (Refusal | RequestKeyReused) & Errors[number]["Type"] =>
+    checks.some((is) => is(error));
   return <A>(
     effect: Effect.Effect<A, Refusal | RequestKeyReused>,
   ): Effect.Effect<A, Errors[number]["Type"]> =>
     Effect.catch(effect, (error) =>
-      tags.has(error._tag)
-        ? Effect.fail(error as Errors[number]["Type"])
+      declared(error)
+        ? Effect.fail(error)
         : Effect.die(new Error(`hub: undeclared refusal ${error._tag}`)),
     );
 }

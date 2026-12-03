@@ -4,6 +4,17 @@
 import { defaultWorkers, runPool } from "./pool.ts";
 import { runSimulation } from "./simulator.ts";
 
+// A range's failures as a worker sent them, checked one by one.
+function decodeFailures(answer: unknown): readonly string[] {
+  if (!Array.isArray(answer)) throw new Error("failures are not a list");
+  const failures: string[] = [];
+  for (const each of answer) {
+    if (typeof each !== "string") throw new Error("a failure is not text");
+    failures.push(each);
+  }
+  return failures;
+}
+
 // 80 ranges for 2000 seeds keeps a pool of up to 8 balanced.
 const seedsPerTask = 25;
 
@@ -36,7 +47,7 @@ export async function runSeeds(
       last: Math.min(first + seedsPerTask - 1, seeds),
       actions,
     });
-  return (await runPool(tasks, workers)).flat();
+  return (await runPool(tasks, workers, decodeFailures)).flat();
 }
 
 if (import.meta.main) {

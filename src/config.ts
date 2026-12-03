@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { defaultLimits, type CoreConfig } from "./core.ts";
+import { errorCode } from "./guard.ts";
 
 export interface ListenerConfig {
   core: CoreConfig;
@@ -62,13 +63,14 @@ export function parseConfig(text: string, sourcePath: string): ListenerConfig {
   try {
     raw = JSON.parse(text);
   } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
     throw new ConfigError(
-      `config: ${sourcePath} is not valid JSON (${(error as Error).message})`,
+      `config: ${sourcePath} is not valid JSON (${reason})`,
     );
   }
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+  if (!isRecord(raw) || Array.isArray(raw))
     throw new ConfigError("config: expected an object");
-  const record = raw as Record<string, unknown>;
+  const record = raw;
   const channel = stringField(record, "channel");
   if (!/^[CG][A-Z0-9]+$/.test(channel))
     throw new ConfigError(`config: "channel" must be a Slack channel id`);
@@ -162,7 +164,7 @@ export function loadConfig(path: string): ListenerConfig {
     text = readFileSync(path, "utf8");
   } catch (error) {
     throw new ConfigError(
-      `config: cannot read ${path} (${(error as NodeJS.ErrnoException).code ?? "unknown"})`,
+      `config: cannot read ${path} (${errorCode(error) ?? "unknown"})`,
     );
   }
   return parseConfig(text, path);

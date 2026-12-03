@@ -16,7 +16,8 @@ import { FetchHttpClient } from "effect/http";
 import { Socket } from "effect/socket";
 
 import type { ListenerConfig } from "../config.ts";
-import type { Delivery, Saved } from "../core.ts";
+import type { Delivery } from "../core.ts";
+import { isKeyedObject } from "../guard.ts";
 import { makeLog } from "../log.ts";
 import { runListener } from "../program.ts";
 import { compareTs, type SlackMessage } from "../slack.ts";
@@ -117,10 +118,9 @@ class WorldSocket implements Socket.WebSocketLike {
   ): void {
     this.listeners.get(type)?.delete(listener);
   }
-  private emit(type: string, event: object): void {
+  private emit(type: string, event: Socket.WebSocketEvent): void {
     this.world.touch();
-    for (const listener of this.listeners.get(type) ?? [])
-      listener(event as Socket.WebSocketEvent);
+    for (const listener of this.listeners.get(type) ?? []) listener(event);
   }
   // onArrived runs when the frame reaches the listener, not when a closed
   // socket drops it.
@@ -181,11 +181,12 @@ class WorldSocket implements Socket.WebSocketLike {
     );
   }
   send(data: string | Uint8Array): void {
-    const frame = JSON.parse(
+    const frame: unknown = JSON.parse(
       typeof data === "string" ? data : decoder.decode(data),
-    ) as { envelope_id?: string };
-    if (frame.envelope_id !== undefined)
-      this.world.ack(this, frame.envelope_id);
+    );
+    if (!isKeyedObject(frame)) return;
+    const envelopeId = frame["envelope_id"];
+    if (typeof envelopeId === "string") this.world.ack(this, envelopeId);
   }
 }
 
@@ -211,8 +212,9 @@ export const alphabet = [
   "f",
 ] as const;
 export type Action = (typeof alphabet)[number];
+const actionNames: readonly string[] = alphabet;
 const isAction = (value: string): value is Action =>
-  (alphabet as readonly string[]).includes(value);
+  actionNames.includes(value);
 
 function assert(condition: boolean, message: string): asserts condition {
   if (!condition) throw new Error(`simulated world: ${message}`);
@@ -818,7 +820,7 @@ export class World {
         `R18: took the seen mark off ${ts} before the handled one was on`,
       );
     const answer = this.slack.react(action, people.ownBot, ts, name);
-    if ((answer as { ok: boolean }).ok) {
+    if (answer.ok) {
       if (action === "add") this.coverage.reactionsAdded += 1;
       else this.coverage.reactionsRemoved += 1;
     }
@@ -1054,13 +1056,11 @@ export class World {
     const text = typeof chunk === "string" ? chunk : decoder.decode(chunk);
     for (const part of text.split("\n")) {
       if (part.trim() === "") continue;
-      const line = JSON.parse(part) as {
-        id?: number | string | null;
-        error?: object;
-      };
-      if (line.error === undefined) continue;
-      if (line.id === null || line.id === undefined) this.badNullLines.shift();
-      else if (typeof line.id === "string") this.badLines.delete(line.id);
+      const line: unknown = JSON.parse(part);
+      if (!isKeyedObject(line) || line["error"] === undefined) continue;
+      const id = line["id"];
+      if (id === null || id === undefined) this.badNullLines.shift();
+      else if (typeof id === "string") this.badLines.delete(id);
     }
   }
   // The exhaustive pass's m targets the latest message handed to the session
@@ -1553,12 +1553,13 @@ export class World {
         return;
       }
       const savedText = this.files.get(this.config.stateFile);
-      const saved =
-        savedText === undefined ? null : (JSON.parse(savedText) as Saved);
+      const saved: unknown =
+        savedText === undefined ? null : JSON.parse(savedText);
+      const savedFloorMs = isKeyedObject(saved) ? saved["floorMs"] : undefined;
       const progress = checkProgress(
         this.slack,
         this.session,
-        saved?.floorMs ?? simStartMs,
+        typeof savedFloorMs === "number" ? savedFloorMs : simStartMs,
         this.connected,
       );
       const unacked = [...this.envelopes.values()].some(

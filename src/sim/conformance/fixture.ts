@@ -37,23 +37,6 @@ export interface Sides {
   otherBots: string[];
 }
 
-const keptKeys = [
-  "type",
-  "subtype",
-  "channel",
-  "user",
-  "bot_id",
-  "app_id",
-  "text",
-  "ts",
-  "thread_ts",
-  "latest_reply",
-  "reply_count",
-  "edited",
-  "message",
-  "previous_message",
-] as const;
-
 function isAgent(message: SlackMessage): boolean {
   return (
     message.bot_id !== undefined ||
@@ -117,37 +100,42 @@ export function anonymise(sides: Sides, event: SlackMessage): SlackMessage {
   const ts = (value: string) =>
     `1794900000.${String(order.indexOf(value) + 1).padStart(6, "0")}`;
   const strip = (message: SlackMessage): SlackMessage => {
-    const out: Record<string, unknown> = {};
-    for (const key of keptKeys) {
-      const value = message[key];
-      if (value === undefined) continue;
-      out[key] = value;
-    }
     const label = labelOf(sides, message);
-    if (message.user !== undefined) {
-      const mapped = userFor[label];
-      if (mapped === undefined) delete out.user;
-      else out.user = mapped;
-    }
-    if (message.bot_id !== undefined) out.bot_id = "BRECORDED";
-    if (message.app_id !== undefined) out.app_id = "ARECORDED";
-    if (message.channel !== undefined)
-      out.channel =
-        message.channel === sides.channel ? watchedChannel : "COTHER001";
-    if (message.text !== undefined) out.text = "recorded text";
-    out.ts = ts(message.ts);
-    if (message.thread_ts !== undefined) out.thread_ts = ts(message.thread_ts);
-    if (message.latest_reply !== undefined)
-      out.latest_reply = ts(message.latest_reply);
-    if (message.edited !== undefined) {
-      const edited: Record<string, string> = { ts: ts(message.edited.ts) };
-      if (message.edited.user !== undefined) edited.user = userFor[label] ?? "";
-      out.edited = edited;
-    }
-    if (message.message !== undefined) out.message = strip(message.message);
-    if (message.previous_message !== undefined)
-      out.previous_message = strip(message.previous_message);
-    return out as unknown as SlackMessage;
+    const mapped = userFor[label];
+    // Only the fields the core reads, in the order the recorded fixtures use.
+    return {
+      ...(message.type !== undefined && { type: message.type }),
+      ...(message.subtype !== undefined && { subtype: message.subtype }),
+      ...(message.channel !== undefined && {
+        channel:
+          message.channel === sides.channel ? watchedChannel : "COTHER001",
+      }),
+      ...(message.user !== undefined &&
+        mapped !== undefined && { user: mapped }),
+      ...(message.bot_id !== undefined && { bot_id: "BRECORDED" }),
+      ...(message.app_id !== undefined && { app_id: "ARECORDED" }),
+      ...(message.text !== undefined && { text: "recorded text" }),
+      ts: ts(message.ts),
+      ...(message.thread_ts !== undefined && {
+        thread_ts: ts(message.thread_ts),
+      }),
+      ...(message.latest_reply !== undefined && {
+        latest_reply: ts(message.latest_reply),
+      }),
+      ...(message.reply_count !== undefined && {
+        reply_count: message.reply_count,
+      }),
+      ...(message.edited !== undefined && {
+        edited: {
+          ts: ts(message.edited.ts),
+          ...(message.edited.user !== undefined && { user: mapped ?? "" }),
+        },
+      }),
+      ...(message.message !== undefined && { message: strip(message.message) }),
+      ...(message.previous_message !== undefined && {
+        previous_message: strip(message.previous_message),
+      }),
+    };
   };
   return strip(event);
 }
