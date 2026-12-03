@@ -33,8 +33,9 @@ import {
 import { errorTag } from "../../guard.ts";
 import { host, withTripwire } from "../../sim/host.ts";
 import { SimRuntime } from "../../sim/runtime.ts";
+import { canonical } from "../canonical.ts";
 import { hubActionsOver, hubPlatformLayer, hubPrincipals } from "../fixture.ts";
-import { canonical, type Snapshot, storeLayer, TaskStore } from "../store.ts";
+import { type Snapshot, storeLayer, TaskStore } from "../store.ts";
 import { type Expected, type Input, Model, ruleFault } from "./model.ts";
 
 export type HubCoverage = {

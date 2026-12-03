@@ -4,8 +4,9 @@
 // shows up as a difference. It predicts every answer and every event; the
 // checks replay the store's events against the rules on their own.
 import type { Principal } from "../../action/action.ts";
+import { canonical } from "../canonical.ts";
 import { hubGrants, hubPrincipals } from "../fixture.ts";
-import { canonical, type Snapshot } from "../store.ts";
+import type { Snapshot } from "../store.ts";
 import type { Event, State, Task } from "../task.ts";
 
 export type Expected =
