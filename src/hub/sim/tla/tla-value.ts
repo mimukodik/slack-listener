@@ -27,6 +27,48 @@ function tokenize(source: string): string[] {
   return tokens;
 }
 
+// What the reader is in the middle of. A value that holds another is read
+// with these frames on a stack of our own, not by calling the reader again, so
+// the work is bounded by the length of the text and not by the stack.
+type ExprFrame = {
+  readonly kind: "expr";
+  phase: "left" | "right";
+  key: string;
+  readonly pairs: [string, Value][];
+  single: Value | undefined;
+};
+type RecordFrame = {
+  readonly kind: "record";
+  phase: "name" | "value";
+  name: string;
+  readonly fields: Record<string, Value>;
+};
+type ListFrame = {
+  readonly kind: "list";
+  phase: "start" | "item";
+  readonly close: string;
+  readonly items: Value[];
+};
+type ParenFrame = { readonly kind: "paren"; phase: "start" | "close" };
+type Frame = ExprFrame | RecordFrame | ListFrame | ParenFrame;
+
+// What a step gives: a frame to read next, or the value it has finished.
+type Step = { readonly frame: Frame } | { readonly value: Value };
+
+const newExpr = (): ExprFrame => ({
+  kind: "expr",
+  phase: "left",
+  key: "",
+  pairs: [],
+  single: undefined,
+});
+
+// The value a finished frame handed up, which every waiting frame has.
+function handed(value: Value | undefined): Value {
+  if (value === undefined) throw new Error("tla: no value was read");
+  return value;
+}
+
 class ValueReader {
   private i = 0;
   private readonly tokens: string[];
@@ -53,76 +95,144 @@ class ValueReader {
     return next;
   }
 
-  private list(close: string): Value[] {
-    const items: Value[] = [];
-    if (this.peek() === close) {
-      this.take(close);
-      return items;
-    }
-    for (;;) {
-      items.push(this.expr());
-      if (this.peek() === ",") this.take(",");
-      else break;
-    }
-    this.take(close);
-    return items;
-  }
-
-  private record(): Value {
-    const fields: Record<string, Value> = {};
-    for (;;) {
-      const name = this.take();
-      this.take("|->");
-      fields[name] = this.expr();
-      if (this.peek() === ",") this.take(",");
-      else break;
-    }
-    this.take("]");
-    return fields;
-  }
-
-  private primary(): Value {
+  // A scalar is read at once; a bracket opens the frame that reads its inside.
+  private primary(): Step {
     const next = this.take();
-    if (next === "[") return this.record();
-    if (next === "<<") return this.list(">>");
-    if (next === "{") return this.list("}");
-    if (next === "(") {
-      const inner = this.expr();
-      this.take(")");
-      return inner;
-    }
+    if (next === "[")
+      return {
+        frame: { kind: "record", phase: "name", name: "", fields: {} },
+      };
+    if (next === "<<")
+      return {
+        frame: { kind: "list", phase: "start", close: ">>", items: [] },
+      };
+    if (next === "{")
+      return {
+        frame: { kind: "list", phase: "start", close: "}", items: [] },
+      };
+    if (next === "(") return { frame: { kind: "paren", phase: "start" } };
     if (next.startsWith('"')) {
       const text: unknown = JSON.parse(next);
       if (typeof text !== "string") throw new Error(`not a string: ${next}`);
-      return text;
+      return { value: text };
     }
-    if (/^-?\d+$/u.test(next)) return Number(next);
-    if (next === "TRUE") return true;
-    if (next === "FALSE") return false;
-    return next;
+    if (/^-?\d+$/u.test(next)) return { value: Number(next) };
+    if (next === "TRUE") return { value: true };
+    if (next === "FALSE") return { value: false };
+    return { value: next };
   }
 
-  // A function written k :> v @@ k :> v becomes an object keyed by k.
-  expr(): Value {
-    const pairs: [string, Value][] = [];
-    let single: Value | undefined;
-    for (;;) {
-      const left = this.primary();
-      if (this.peek() === ":>") {
-        this.take(":>");
-        if (typeof left === "object")
-          throw new Error("tla: a function's key must be a scalar");
-        pairs.push([String(left), this.primary()]);
-      } else if (pairs.length === 0) single = left;
-      else if (typeof left === "object" && !Array.isArray(left))
-        for (const [key, inner] of Object.entries(left))
-          pairs.push([key, inner]);
-      if (this.peek() === "@@") this.take("@@");
-      else break;
+  // A function written k :> v @@ k :> v becomes an object keyed by k. Takes a
+  // primary just read; gives the finished value, or undefined when the
+  // expression goes on and wants another primary.
+  private consume(frame: ExprFrame, left: Value): Value | undefined {
+    if (frame.phase === "right") frame.pairs.push([frame.key, left]);
+    else if (this.peek() === ":>") {
+      this.take(":>");
+      if (typeof left === "object")
+        throw new Error("tla: a function's key must be a scalar");
+      frame.key = String(left);
+      frame.phase = "right";
+      return undefined;
+    } else if (frame.pairs.length === 0) frame.single = left;
+    else if (typeof left === "object" && !Array.isArray(left))
+      for (const [key, inner] of Object.entries(left))
+        frame.pairs.push([key, inner]);
+    if (this.peek() === "@@") {
+      this.take("@@");
+      frame.phase = "left";
+      return undefined;
     }
-    return single !== undefined && pairs.length === 0
-      ? single
-      : Object.fromEntries(pairs);
+    return frame.single !== undefined && frame.pairs.length === 0
+      ? frame.single
+      : Object.fromEntries(frame.pairs);
+  }
+
+  private stepExpr(frame: ExprFrame, returned: Value | undefined): Step {
+    let primary = returned;
+    for (;;) {
+      if (primary === undefined) {
+        const read = this.primary();
+        if ("frame" in read) return read;
+        primary = read.value;
+      }
+      const finished = this.consume(frame, primary);
+      if (finished !== undefined) return { value: finished };
+      primary = undefined;
+    }
+  }
+
+  private stepRecord(frame: RecordFrame, returned: Value | undefined): Step {
+    for (;;) {
+      if (frame.phase === "name") {
+        frame.name = this.take();
+        this.take("|->");
+        frame.phase = "value";
+        return { frame: newExpr() };
+      }
+      frame.fields[frame.name] = handed(returned);
+      if (this.peek() !== ",") {
+        this.take("]");
+        return { value: frame.fields };
+      }
+      this.take(",");
+      frame.phase = "name";
+    }
+  }
+
+  private stepList(frame: ListFrame, returned: Value | undefined): Step {
+    if (frame.phase === "start") {
+      if (this.peek() === frame.close) {
+        this.take(frame.close);
+        return { value: frame.items };
+      }
+      frame.phase = "item";
+      return { frame: newExpr() };
+    }
+    frame.items.push(handed(returned));
+    if (this.peek() === ",") {
+      this.take(",");
+      return { frame: newExpr() };
+    }
+    this.take(frame.close);
+    return { value: frame.items };
+  }
+
+  private stepParen(frame: ParenFrame, returned: Value | undefined): Step {
+    if (frame.phase === "start") {
+      frame.phase = "close";
+      return { frame: newExpr() };
+    }
+    this.take(")");
+    return { value: handed(returned) };
+  }
+
+  private step(frame: Frame, returned: Value | undefined): Step {
+    switch (frame.kind) {
+      case "expr":
+        return this.stepExpr(frame, returned);
+      case "record":
+        return this.stepRecord(frame, returned);
+      case "list":
+        return this.stepList(frame, returned);
+      case "paren":
+        return this.stepParen(frame, returned);
+    }
+  }
+
+  expr(): Value {
+    const stack: Frame[] = [newExpr()];
+    let returned: Value | undefined;
+    for (let frame = stack.at(-1); frame !== undefined; frame = stack.at(-1)) {
+      const step = this.step(frame, returned);
+      returned = undefined;
+      if ("frame" in step) stack.push(step.frame);
+      else {
+        stack.pop();
+        returned = step.value;
+      }
+    }
+    return handed(returned);
   }
 }
 
