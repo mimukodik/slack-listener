@@ -6,16 +6,30 @@ function maybeText(): string | undefined {
   return "x";
 }
 
+// What run throws, or undefined when it throws nothing.
+function caught(run: () => void): unknown {
+  try {
+    run();
+  } catch (error) {
+    return error;
+  }
+  return undefined;
+}
+
 describe("assertionFor", () => {
   it("passes on a true condition", () => {
     const assert: Assert = assertionFor("unit: ");
     expect(() => assert(true, "never shown")).not.toThrow();
   });
 
-  it("throws a plain Error with the prefixed message on a false one", () => {
+  it("throws a plain Error with exactly the prefixed message on a false one", () => {
     const assert: Assert = assertionFor("unit: ");
-    expect(() => assert(false, "broken")).toThrow("unit: broken");
-    expect(() => assert(false, "broken")).not.toThrow(InvariantError);
+    const thrown = caught(() => assert(false, "broken"));
+    expect(thrown instanceof Error).toBe(true);
+    expect(Object.getPrototypeOf(thrown)).toBe(Error.prototype);
+    expect(thrown instanceof Error ? thrown.message : null).toBe(
+      "unit: broken",
+    );
   });
 
   it("throws the error the module names, when it names one", () => {
@@ -23,8 +37,9 @@ describe("assertionFor", () => {
       "",
       (message) => new InvariantError(message),
     );
-    expect(() => assert(false, "broken")).toThrow(InvariantError);
-    expect(() => assert(false, "broken")).toThrow("broken");
+    const thrown = caught(() => assert(false, "broken"));
+    expect(Object.getPrototypeOf(thrown)).toBe(InvariantError.prototype);
+    expect(thrown instanceof Error ? thrown.message : null).toBe("broken");
   });
 
   it("an empty prefix leaves the message as written", () => {
