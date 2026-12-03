@@ -1,5 +1,6 @@
 // The one assertion every module uses. A module makes its own with the prefix
-// its messages carry, so a failure names the module that stopped.
+// its messages carry, so a failure names the module that stopped, and with
+// the error it throws: a plain Error unless the module names another.
 
 export class InvariantError extends Error {
   override name = "InvariantError";
@@ -7,8 +8,15 @@ export class InvariantError extends Error {
 
 export type Assert = (condition: boolean, message: string) => asserts condition;
 
-export function assertionFor(prefix: string): Assert {
+export type Failure = (message: string) => Error;
+
+const plainError: Failure = (message) => new Error(message);
+
+export function assertionFor(
+  prefix: string,
+  failure: Failure = plainError,
+): Assert {
   return (condition, message) => {
-    if (!condition) throw new InvariantError(`${prefix}${message}`);
+    if (!condition) throw failure(`${prefix}${message}`);
   };
 }

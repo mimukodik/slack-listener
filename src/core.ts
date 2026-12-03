@@ -1,4 +1,4 @@
-import { type Assert, assertionFor } from "./assert.ts";
+import { type Assert, assertionFor, InvariantError } from "./assert.ts";
 import {
   compareTs,
   msToTs,
@@ -189,7 +189,11 @@ export interface StepResult {
   effects: CoreEffect[];
 }
 
-const assert: Assert = assertionFor("");
+// The core's failures keep their own class, InvariantError.
+const assert: Assert = assertionFor(
+  "",
+  (message) => new InvariantError(message),
+);
 
 export function initialState(config: CoreConfig): State {
   return {

@@ -12,10 +12,19 @@ describe("assertionFor", () => {
     expect(() => assert(true, "never shown")).not.toThrow();
   });
 
-  it("throws an InvariantError with the prefixed message on a false one", () => {
+  it("throws a plain Error with the prefixed message on a false one", () => {
     const assert: Assert = assertionFor("unit: ");
-    expect(() => assert(false, "broken")).toThrow(InvariantError);
     expect(() => assert(false, "broken")).toThrow("unit: broken");
+    expect(() => assert(false, "broken")).not.toThrow(InvariantError);
+  });
+
+  it("throws the error the module names, when it names one", () => {
+    const assert: Assert = assertionFor(
+      "",
+      (message) => new InvariantError(message),
+    );
+    expect(() => assert(false, "broken")).toThrow(InvariantError);
+    expect(() => assert(false, "broken")).toThrow("broken");
   });
 
   it("an empty prefix leaves the message as written", () => {
