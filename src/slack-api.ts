@@ -177,33 +177,27 @@ export class SlackApi {
     method: string,
     params: Record<string, string>,
   ): Effect.Effect<CatchUpPage, SlackApiError> {
-    const page = (
-      cursor: string,
-      collected: CatchUpPage,
-      count: number,
-    ): Effect.Effect<CatchUpPage, SlackApiError> => {
-      if (count >= 100) {
-        return Effect.fail(
-          new SlackApiError({ method, reason: "more than 100 pages" }),
+    return Effect.gen({ self: this }, function* () {
+      let collected: CatchUpPage = { messages: [], threads: [], skipped: [] };
+      let cursor = "";
+      for (let count = 0; count < 100; count += 1) {
+        const body = yield* this.call(
+          method,
+          {
+            ...params,
+            limit: "200",
+            ...(cursor === "" ? {} : { cursor }),
+          },
+          Page,
         );
+        collected = readPage(method, body.messages ?? [], collected);
+        cursor = body.response_metadata?.next_cursor ?? "";
+        if (cursor === "") return collected;
       }
-      return this.call(
-        method,
-        {
-          ...params,
-          limit: "200",
-          ...(cursor === "" ? {} : { cursor }),
-        },
-        Page,
-      ).pipe(
-        Effect.flatMap((body) => {
-          const all = readPage(method, body.messages ?? [], collected);
-          const next = body.response_metadata?.next_cursor ?? "";
-          return next === "" ? Effect.succeed(all) : page(next, all, count + 1);
-        }),
+      return yield* Effect.fail(
+        new SlackApiError({ method, reason: "more than 100 pages" }),
       );
-    };
-    return page("", { messages: [], threads: [], skipped: [] }, 0);
+    });
   }
 
   history(
