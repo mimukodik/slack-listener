@@ -79,12 +79,67 @@ const userFor: Record<AuthorLabel, string | undefined> = {
   stranger_bot: undefined,
 };
 
-/** Keeps the core's fields, maps ids by side, replaces text and timestamps. */
-export function anonymise(sides: Sides, event: SlackMessage): SlackMessage {
-  // Timestamps are renumbered in their real order, so a reply stays after its parent.
+// A message of the event and where it sits: its parent's place in the list and
+// the place of the nested message it holds, if any, under each key.
+type Visit = {
+  readonly message: SlackMessage;
+  readonly parent: number;
+  readonly slot: "message" | "previous_message" | undefined;
+  inner: number | undefined;
+  previous: number | undefined;
+};
+
+// Every message of an event, outer first, each message's own `message` before
+// its `previous_message`, found with a work list: the type allows any depth.
+function visitAll(event: SlackMessage): Visit[] {
+  const visits: Visit[] = [];
+  const active = new Set<SlackMessage>();
+  type Entry = { visit: Visit } | { leaving: SlackMessage };
+  const first: Visit = {
+    message: event,
+    parent: -1,
+    slot: undefined,
+    inner: undefined,
+    previous: undefined,
+  };
+  const stack: Entry[] = [{ visit: first }];
+  for (let top = stack.pop(); top !== undefined; top = stack.pop()) {
+    if ("leaving" in top) {
+      active.delete(top.leaving);
+      continue;
+    }
+    const { visit } = top;
+    if (active.has(visit.message))
+      throw new TypeError("anonymise: a message holds itself");
+    active.add(visit.message);
+    const at = visits.length;
+    visits.push(visit);
+    const parent = visits[visit.parent];
+    if (parent !== undefined && visit.slot === "message") parent.inner = at;
+    if (parent !== undefined && visit.slot === "previous_message")
+      parent.previous = at;
+    stack.push({ leaving: visit.message });
+    for (const slot of ["previous_message", "message"] as const) {
+      const message = visit.message[slot];
+      if (message !== undefined)
+        stack.push({
+          visit: {
+            message,
+            parent: at,
+            slot,
+            inner: undefined,
+            previous: undefined,
+          },
+        });
+    }
+  }
+  return visits;
+}
+
+// Timestamps are renumbered in their real order, so a reply stays after its parent.
+function renumber(visits: readonly Visit[]): (value: string) => string {
   const found = new Set<string>();
-  const collect = (message: SlackMessage | undefined): void => {
-    if (message === undefined) return;
+  for (const { message } of visits)
     for (const value of [
       message.ts,
       message.thread_ts,
@@ -92,52 +147,73 @@ export function anonymise(sides: Sides, event: SlackMessage): SlackMessage {
       message.edited?.ts,
     ])
       if (value !== undefined) found.add(value);
-    collect(message.message);
-    collect(message.previous_message);
-  };
-  collect(event);
   const order = [...found].sort((a, b) => Number(a) - Number(b));
-  const ts = (value: string) =>
+  return (value) =>
     `1794900000.${String(order.indexOf(value) + 1).padStart(6, "0")}`;
-  const strip = (message: SlackMessage): SlackMessage => {
-    const label = labelOf(sides, message);
-    const mapped = userFor[label];
-    // Only the fields the core reads, in the order the recorded fixtures use.
-    return {
-      ...(message.type !== undefined && { type: message.type }),
-      ...(message.subtype !== undefined && { subtype: message.subtype }),
-      ...(message.channel !== undefined && {
-        channel:
-          message.channel === sides.channel ? watchedChannel : "COTHER001",
-      }),
-      ...(message.user !== undefined &&
-        mapped !== undefined && { user: mapped }),
-      ...(message.bot_id !== undefined && { bot_id: "BRECORDED" }),
-      ...(message.app_id !== undefined && { app_id: "ARECORDED" }),
-      ...(message.text !== undefined && { text: "recorded text" }),
-      ts: ts(message.ts),
-      ...(message.thread_ts !== undefined && {
-        thread_ts: ts(message.thread_ts),
-      }),
-      ...(message.latest_reply !== undefined && {
-        latest_reply: ts(message.latest_reply),
-      }),
-      ...(message.reply_count !== undefined && {
-        reply_count: message.reply_count,
-      }),
-      ...(message.edited !== undefined && {
-        edited: {
-          ts: ts(message.edited.ts),
-          ...(message.edited.user !== undefined && { user: mapped ?? "" }),
-        },
-      }),
-      ...(message.message !== undefined && { message: strip(message.message) }),
-      ...(message.previous_message !== undefined && {
-        previous_message: strip(message.previous_message),
-      }),
-    };
+}
+
+// One message with its nested messages already stripped.
+function stripOne(
+  sides: Sides,
+  ts: (value: string) => string,
+  message: SlackMessage,
+  nested: {
+    inner?: SlackMessage | undefined;
+    previous?: SlackMessage | undefined;
+  },
+): SlackMessage {
+  const label = labelOf(sides, message);
+  const mapped = userFor[label];
+  // Only the fields the core reads, in the order the recorded fixtures use.
+  return {
+    ...(message.type !== undefined && { type: message.type }),
+    ...(message.subtype !== undefined && { subtype: message.subtype }),
+    ...(message.channel !== undefined && {
+      channel: message.channel === sides.channel ? watchedChannel : "COTHER001",
+    }),
+    ...(message.user !== undefined && mapped !== undefined && { user: mapped }),
+    ...(message.bot_id !== undefined && { bot_id: "BRECORDED" }),
+    ...(message.app_id !== undefined && { app_id: "ARECORDED" }),
+    ...(message.text !== undefined && { text: "recorded text" }),
+    ts: ts(message.ts),
+    ...(message.thread_ts !== undefined && {
+      thread_ts: ts(message.thread_ts),
+    }),
+    ...(message.latest_reply !== undefined && {
+      latest_reply: ts(message.latest_reply),
+    }),
+    ...(message.reply_count !== undefined && {
+      reply_count: message.reply_count,
+    }),
+    ...(message.edited !== undefined && {
+      edited: {
+        ts: ts(message.edited.ts),
+        ...(message.edited.user !== undefined && { user: mapped ?? "" }),
+      },
+    }),
+    ...(nested.inner !== undefined && { message: nested.inner }),
+    ...(nested.previous !== undefined && {
+      previous_message: nested.previous,
+    }),
   };
-  return strip(event);
+}
+
+/** Keeps the core's fields, maps ids by side, replaces text and timestamps. */
+export function anonymise(sides: Sides, event: SlackMessage): SlackMessage {
+  const visits = visitAll(event);
+  const ts = renumber(visits);
+  // Each nested message comes after its parent in the list, so walking the
+  // list backwards strips every message after the ones it holds.
+  const stripped: SlackMessage[] = [];
+  for (let at = visits.length - 1; at >= 0; at -= 1) {
+    const visit = visits[at];
+    if (visit === undefined) continue;
+    const inner = visit.inner === undefined ? undefined : stripped[visit.inner];
+    const previous =
+      visit.previous === undefined ? undefined : stripped[visit.previous];
+    stripped[at] = stripOne(sides, ts, visit.message, { inner, previous });
+  }
+  return stripped[0] ?? stripOne(sides, ts, event, {});
 }
 
 /** The label that matters for an event: the author of the message it is about. */
